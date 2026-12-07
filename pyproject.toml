@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=9.1,<10", "httpx>=0.28", "twilio>=9", "ruff>=0.14", "mypy>=1.18"]
+dev = ["pytest>=9.1,<10", "pytest-cov>=6", "httpx>=0.28", "twilio>=9", "ruff>=0.14", "mypy>=1.18"]
 
 [tool.ruff]
 line-length = 100

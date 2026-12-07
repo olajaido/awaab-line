@@ -11,18 +11,23 @@ Owned by `awaab-line`. Other projects vendor it at a tag (see `VERSION`); change
 ```python
 from relay_core import BaseHandler, RelaySettings, create_app
 
-class Agent(BaseHandler):                       # one instance per call
+
+class Agent(BaseHandler):  # one instance per call
     async def on_setup(self, setup: dict): ...
-    async def on_prompt(self, text: str):       # caller finished speaking (last=true only)
+    async def on_prompt(self, text: str):  # caller finished speaking (last=true only)
         await self.call.send_text("Thanks. ", last=False)
         await self.call.send_text("Logging that now.", last=True)
+
     async def on_interrupt(self, heard: str, duration_ms: int): ...
     async def on_dtmf(self, digit: str): ...
-    async def on_silence(self): ...             # caller silent after the agent finished speaking
+    async def on_silence(self): ...  # caller silent after the agent finished speaking
     async def on_error(self, description: str): ...
     async def on_close(self): ...
 
-app = create_app(Agent, RelaySettings(relay_options={"voice": "en-GB-...", "welcome_greeting": "..."}))
+
+app = create_app(
+    Agent, RelaySettings(relay_options={"voice": "en-GB-...", "welcome_greeting": "..."})
+)
 ```
 
 Handler to Twilio (`self.call`): `send_text(token, *, last, interruptible=True, preemptible=False)`,

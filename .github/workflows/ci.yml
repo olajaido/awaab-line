@@ -21,8 +21,8 @@ jobs:
           cache-dependency-path: pyproject.toml
       - run: pip install -e '.[dev]'
       - run: ruff check . && ruff format --check .
-      - run: mypy relay_core --ignore-missing-imports
-      - run: pytest -q
+      - run: mypy relay_core awaab --ignore-missing-imports
+      - run: pytest -q --cov=awaab --cov=relay_core --cov-report=term-missing
 
   terraform:
     runs-on: ubuntu-24.04
