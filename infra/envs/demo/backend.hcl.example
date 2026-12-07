@@ -1,0 +1,3 @@
+# Copy to backend.hcl (git-ignored) and fill in. The bucket needs versioning and SSE-KMS.
+bucket = "REPLACE-with-your-state-bucket"
+region = "us-east-1"

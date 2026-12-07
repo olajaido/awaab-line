@@ -1,0 +1,36 @@
+[project]
+name = "awaab-line"
+version = "0.1.0"
+description = "Awaab Line: a voice agent that starts the Awaab's Law repair clock during the call"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = [
+  "anthropic>=2.17,<3",
+  "fastapi>=0.120,<1",
+  "uvicorn[standard]>=0.38,<1",
+  "pydantic>=2.13,<3",
+  "python-multipart>=0.0.20",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=9.1,<10", "httpx>=0.28", "twilio>=9", "ruff>=0.14", "mypy>=1.18"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S314", "SIM117"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.setuptools.packages.find]
+include = ["relay_core*", "awaab*"]
+
+[tool.setuptools.package-data]
+relay_core = ["VERSION"]
