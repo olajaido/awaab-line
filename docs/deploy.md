@@ -71,10 +71,12 @@ terraform output                      # note the four values
 **3. Secrets into SSM** (nothing echoed, nothing in shell history):
 
 ```bash
+# Works in bash and zsh (macOS default). Re-run with --overwrite to rotate.
 for p in anthropic-api-key twilio-auth-token; do
-  read -s -p "$p: " V; echo
+  printf '%s: ' "$p"; read -rs V; echo
+  if [ -z "$V" ]; then echo "empty value, skipped $p"; continue; fi
   printf %s "$V" | aws ssm put-parameter --region us-east-1 \
-    --name /awaab-line-demo/$p --type SecureString --value file:///dev/stdin
+    --name "/awaab-line-demo/$p" --type SecureString --value file:///dev/stdin
   unset V
 done
 ```
