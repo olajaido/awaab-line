@@ -193,6 +193,15 @@ class RelayCall:
         except Exception:  # noqa: BLE001 - a dead socket must not kill the handler
             log.warning("send failed for %s", message.get("type"), exc_info=True)
 
+    def schedule_turn(self, fn: Callable[..., Awaitable[None]], *args: Any) -> None:
+        """Run a handler coroutine as its own turn, queued behind any turn in progress.
+
+        For events that arrive outside the WebSocket (a photo upload, a timer) and need the
+        agent to speak. Same guarantees as on_prompt: one turn at a time, fallback line on error.
+        """
+        if not self.ended:
+            self._spawn(self._turn(fn, *args))
+
     def _spawn(self, coro: Awaitable[None]) -> None:
         task = asyncio.ensure_future(coro)
         self._tasks.add(task)

@@ -141,25 +141,43 @@ resource "aws_iam_role" "task" {
 }
 
 resource "aws_iam_role_policy" "task" {
-  count  = var.task_role_policy_json == null ? 0 : 1
+  # Driven by a bool, not by the JSON: a policy that references an ARN created in the same
+  # apply is unknown at plan, and a count on it fails with "Invalid count argument".
+  count  = var.attach_task_policy ? 1 : 0
   name   = "app"
   role   = aws_iam_role.task.id
   policy = var.task_role_policy_json
+
+  lifecycle {
+    precondition {
+      condition     = var.task_role_policy_json != null
+      error_message = "attach_task_policy is true but task_role_policy_json is null."
+    }
+  }
 }
 
 # ---- networking: internal ALB, reachable only through the CloudFront VPC origin ---------------
 
 resource "aws_security_group" "alb" {
   name        = "${var.name}-alb"
-  description = "Internal ALB: HTTP from CloudFront VPC origin ENIs inside the VPC only"
+  description = "Internal ALB: HTTP from CloudFront origin-facing addresses only"
   vpc_id      = var.vpc_id
   tags        = merge(var.tags, { Name = "${var.name}-alb" })
 }
 
-resource "aws_vpc_security_group_ingress_rule" "alb_from_vpc" {
+# CloudFront VPC origins connect from CloudFront's origin-facing range, not from inside the VPC:
+# allowing only the VPC CIDR gives a 504 at the edge while targets are healthy. The ALB stays
+# internal (no route from the internet) and the app still rejects requests without the secret
+# origin header. https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html
+data "aws_ec2_managed_prefix_list" "cloudfront_origin_facing" {
+  name = "com.amazonaws.global.cloudfront.origin-facing"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "alb_from_cloudfront" {
+  #checkov:skip=CKV_AWS_260:Source is the CloudFront origin-facing prefix list, not 0.0.0.0/0; the ALB is internal.
   security_group_id = aws_security_group.alb.id
-  description       = "CloudFront VPC origin (ENIs in this VPC)"
-  cidr_ipv4         = var.vpc_cidr
+  description       = "CloudFront VPC origin (origin-facing prefix list)"
+  prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront_origin_facing.id
   ip_protocol       = "tcp"
   from_port         = 80
   to_port           = 80

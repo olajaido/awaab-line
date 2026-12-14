@@ -81,6 +81,7 @@ def test_prompt_mentions_rules_and_opening() -> None:
     prompt = system_prompt("Northmere Homes")
     assert opening_line("Northmere Homes") in prompt
     assert "0800 111 999" in prompt and "say_reference" in prompt
+    assert "send_photo_link" in prompt
 
 
 class Wire:
