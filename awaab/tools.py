@@ -21,6 +21,8 @@ from typing import Any
 from pydantic import ValidationError
 
 from awaab import deadlines as dl
+from awaab.mail import Mailer, case_email
+from awaab.postcodes import PostcodeLookup, tidy
 from awaab.slots import Calendar, Slot
 from awaab.sms import Messenger, appointment, confirmation, is_uk_mobile, photo_request
 from awaab.store import Case, Store, Tenancy
@@ -94,6 +96,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "properties": {
                 "postcode": {"type": "string", "maxLength": 10},
                 "house": {"type": "string", "maxLength": 20, "description": "House or flat no."},
+                "street": {"type": "string", "maxLength": 60, "description": "If they say it."},
             },
             "additionalProperties": False,
         },
@@ -220,6 +223,11 @@ class CallTools:
     texts: list[dict[str, Any]] = field(default_factory=list)
     transcript: list[dict[str, str]] = field(default_factory=list)
     trace: list[dict[str, Any]] = field(default_factory=list)
+    postcode_lookup: PostcodeLookup | None = None  # postcodes.io in production
+    address_given: dict[str, Any] | None = None
+    sms_status_url: Callable[[str], str] | None = None  # call_sid -> Twilio StatusCallback URL
+    mailer: Mailer | None = None  # repairs-team handoff email (Resend); None = off
+    staff_url: str | None = None
 
     async def run(self, name: str, args: dict[str, Any]) -> Any:
         handler = getattr(self, f"_tool_{name}", None)
@@ -251,20 +259,34 @@ class CallTools:
     # -- identity ---------------------------------------------------------------------------
 
     async def _tool_identify_caller(
-        self, postcode: str | None = None, house: str | None = None
+        self, postcode: str | None = None, house: str | None = None, street: str | None = None
     ) -> dict[str, Any]:
         found, how = self.store.tenancy_by_phone(self.caller), "caller number"
-        if found is None and postcode and house:
-            found, how = self.store.tenancy_by_address(postcode, house), "postcode and house"
-        if found is None:
-            return {
-                "found": False,
-                "next": (
-                    "Ask for their postcode and house or flat number."
-                    if not postcode
-                    else "Still no match. Carry on; the case will go to human review."
-                ),
+        check: dict[str, Any] | None = None
+        if found is None and postcode:
+            check = await self._check_postcode(postcode)
+            self.address_given = {
+                "house": (house or "").strip() or None,
+                "street": (street or "").strip() or None,
+                **check,
             }
+            if house:
+                found, how = self.store.tenancy_by_address(postcode, house), "postcode and house"
+        if found is None:
+            out: dict[str, Any] = {"found": False}
+            if not postcode:
+                out["next"] = "Ask for their postcode and house or flat number."
+            elif check and check.get("valid") is False:
+                out["postcode_check"] = "not a real UK postcode"
+                out["next"] = "Read the postcode back and ask them to confirm or correct it."
+            else:
+                if check and check.get("valid"):
+                    out["postcode_check"] = f"real postcode in {check.get('district') or 'the UK'}"
+                out["next"] = (
+                    "Not one of our tenancies. Carry on; the case will go to human review "
+                    "with the address they gave."
+                )
+            return out
         self.tenancy = found
         self.occupants = _merge(self.occupants, found.household)
         if found.household.any:
@@ -278,6 +300,14 @@ class CallTools:
             "tenure": found.tenure,
             "household_on_record": [k for k, v in found.household.model_dump().items() if v],
         }
+
+    async def _check_postcode(self, postcode: str) -> dict[str, Any]:
+        if self.postcode_lookup is None:
+            return {"checked": False, "valid": None, "postcode": tidy(postcode), "district": None}
+        try:
+            return await self.postcode_lookup(postcode)
+        except Exception:  # noqa: BLE001 - a lookup failure must not break the call
+            return {"checked": False, "valid": None, "postcode": tidy(postcode), "district": None}
 
     async def _tool_get_repair_history(self) -> dict[str, Any]:
         if self.tenancy is None:
@@ -418,6 +448,8 @@ class CallTools:
             deadlines=stored,
             trace=self.trace,
             transcript=self.transcript,
+            caller_name=self.tenancy.first_name if self.tenancy else None,
+            address_given=None if self.tenancy else self.address_given,
         )
         case = self.store.put_case(case)
         if self.booked is not None:
@@ -438,7 +470,8 @@ class CallTools:
         record: dict[str, Any] = {"kind": kind, "to": mask_phone(self.caller), "body": body}
         if is_uk_mobile(self.caller):
             try:
-                record["sid"] = await self.messenger.send(self.caller, body)
+                callback = self.sms_status_url(self.call_sid) if self.sms_status_url else None
+                record["sid"] = await self.messenger.send(self.caller, body, callback)
                 record["status"] = "sent"
             except Exception as exc:  # noqa: BLE001 - a failed text must not end the call
                 record["status"] = f"failed: {type(exc).__name__}"
@@ -542,6 +575,24 @@ class CallTools:
             "contractor": slot.contractor,
         }
 
+    async def handoff(self) -> dict[str, Any] | None:
+        """Email the case to the repairs team once, after the call. Never raises."""
+        case = self.store.case_for_call(self.call_sid)
+        if case is None or self.mailer is None or case.handoff is not None:
+            return None
+        case.handoff = {"status": "sending"}
+        subject, body = case_email(case, landlord=self.store.landlord, staff_url=self.staff_url)
+        try:
+            case.handoff = {"status": "sent", "id": await self.mailer.send(subject, body)}
+        except Exception as exc:  # noqa: BLE001 - email failure must not affect the caller
+            case.handoff = {"status": f"failed: {type(exc).__name__}"}
+        self.store.save(case)
+        return case.handoff
+
+    def sms_status(self, sid: str, status: str, error: str | None) -> bool:
+        """Apply a Twilio delivery callback to the matching text. True if one matched."""
+        return apply_sms_status(self.texts, sid, status, error)
+
     async def _tool_end_call(self) -> dict[str, Any]:
         self.ending = True
         return {"ending": True}
@@ -577,3 +628,13 @@ def spell_reference(reference: str) -> str:
     """'AWB-472109' -> 'A W B, 4 7 2, 1 0 9' so text-to-speech reads it clearly."""
     letters, digits = reference.split("-")
     return f"{' '.join(letters)}, {' '.join(digits[:3])}, {' '.join(digits[3:])}"
+
+
+def apply_sms_status(texts: list[dict[str, Any]], sid: str, status: str, error: str | None) -> bool:
+    for t in texts:
+        if t.get("sid") == sid:
+            t["delivery"] = status
+            if error:
+                t["error_code"] = error
+            return True
+    return False

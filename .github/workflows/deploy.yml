@@ -61,6 +61,8 @@ jobs:
           TF_VAR_alarm_email: ${{ secrets.ALARM_EMAIL }}
           TF_VAR_sms_enabled: ${{ vars.SMS_ENABLED == 'true' }}
           TF_VAR_demo_aliases_enabled: ${{ vars.DEMO_ALIASES_ENABLED == 'true' }}
+          TF_VAR_email_enabled: ${{ vars.EMAIL_ENABLED == 'true' }}
+          TF_VAR_staff_view_enabled: ${{ vars.STAFF_VIEW_ENABLED == 'true' }}
         run: |
           terraform plan -lock-timeout=5m -no-color -out=tfplan | tee plan.txt
           { echo '### Terraform plan (demo)'; echo '```'; tail -c 60000 plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -94,6 +96,8 @@ jobs:
           TF_VAR_alarm_email: ${{ secrets.ALARM_EMAIL }}
           TF_VAR_sms_enabled: ${{ vars.SMS_ENABLED == 'true' }}
           TF_VAR_demo_aliases_enabled: ${{ vars.DEMO_ALIASES_ENABLED == 'true' }}
+          TF_VAR_email_enabled: ${{ vars.EMAIL_ENABLED == 'true' }}
+          TF_VAR_staff_view_enabled: ${{ vars.STAFF_VIEW_ENABLED == 'true' }}
         run: |
           terraform apply -lock-timeout=5m -auto-approve -target=module.service.aws_ecr_repository.app
           echo "ECR=$(terraform output -raw ecr_repository_url)" >> "$GITHUB_ENV"
@@ -118,6 +122,8 @@ jobs:
           TF_VAR_alarm_email: ${{ secrets.ALARM_EMAIL }}
           TF_VAR_sms_enabled: ${{ vars.SMS_ENABLED == 'true' }}
           TF_VAR_demo_aliases_enabled: ${{ vars.DEMO_ALIASES_ENABLED == 'true' }}
+          TF_VAR_email_enabled: ${{ vars.EMAIL_ENABLED == 'true' }}
+          TF_VAR_staff_view_enabled: ${{ vars.STAFF_VIEW_ENABLED == 'true' }}
         run: |
           terraform apply -lock-timeout=5m -auto-approve
           echo "URL=$(terraform output -raw public_base_url)" >> "$GITHUB_ENV"

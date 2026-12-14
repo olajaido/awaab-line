@@ -65,7 +65,7 @@ def photo_request(*, landlord: str, link: str) -> str:
 
 
 class Messenger(Protocol):
-    async def send(self, to: str, body: str) -> str:
+    async def send(self, to: str, body: str, status_callback: str | None = None) -> str:
         """Send a text and return a provider id. Raise on failure."""
         ...
 
@@ -76,7 +76,7 @@ class RecordingMessenger:
 
     sent: list[tuple[str, str]] = field(default_factory=list)
 
-    async def send(self, to: str, body: str) -> str:
+    async def send(self, to: str, body: str, status_callback: str | None = None) -> str:
         self.sent.append((to, body))
         return f"SMfake{len(self.sent):04d}"
 
@@ -98,13 +98,16 @@ class TwilioMessenger:
             return None
         return cls(sid, token, sender)
 
-    async def send(self, to: str, body: str) -> str:
+    async def send(self, to: str, body: str, status_callback: str | None = None) -> str:
         key = "MessagingServiceSid" if self.sender.startswith("MG") else "From"
+        data = {"To": to, key: self.sender, "Body": body}
+        if status_callback:
+            data["StatusCallback"] = status_callback  # delivered / undelivered + ErrorCode
         url = f"https://api.twilio.com/2010-04-01/Accounts/{self.account_sid}/Messages.json"
         async with httpx.AsyncClient(timeout=self.timeout_s) as client:
             resp = await client.post(
                 url,
-                data={"To": to, key: self.sender, "Body": body},
+                data=data,
                 auth=(self.account_sid, self.auth_token),
             )
         resp.raise_for_status()

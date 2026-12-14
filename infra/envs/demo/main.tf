@@ -54,6 +54,18 @@ variable "demo_aliases_enabled" {
   default     = false
 }
 
+variable "email_enabled" {
+  description = "Email each case to the repairs team via Resend. Needs owner-created SSM parameters resend-api-key, email-from and repairs-email."
+  type        = bool
+  default     = false
+}
+
+variable "staff_view_enabled" {
+  description = "Let staff unlock summaries and caller-given addresses on the dashboard with /staff?key=. Needs owner-created SSM parameter staff-token."
+  type        = bool
+  default     = false
+}
+
 data "aws_partition" "current" {}
 data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
@@ -244,6 +256,12 @@ locals {
       TWILIO_SMS_FROM    = "twilio-sms-from"
     } : {},
     var.demo_aliases_enabled ? { DEMO_CALLER_ALIASES = "demo-caller-aliases" } : {},
+    var.email_enabled ? {
+      RESEND_API_KEY = "resend-api-key"
+      EMAIL_FROM     = "email-from"
+      REPAIRS_EMAIL  = "repairs-email"
+    } : {},
+    var.staff_view_enabled ? { STAFF_TOKEN = "staff-token" } : {},
   )
 }
 
