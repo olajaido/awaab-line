@@ -61,6 +61,11 @@ always holds. With more than one, move call state to a shared store before scali
 
 ## Changes
 
+### v0.1.2
+
+- `RelayCall.schedule_turn(fn, *args)`: queue a turn for an event that arrives outside the
+  WebSocket (an upload, a timer), serialised with prompts like any other turn.
+
 ### v0.1.1 (14 Dec 2026): fixes from Pretexter's first deploy
 
 - **ALB ingress (Terraform module):** the rule `alb_from_vpc` (VPC CIDR) is replaced by

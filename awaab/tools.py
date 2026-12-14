@@ -21,7 +21,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from awaab import deadlines as dl
-from awaab.sms import Messenger, confirmation, is_uk_mobile
+from awaab.sms import Messenger, confirmation, is_uk_mobile, photo_request
 from awaab.store import Case, Store, Tenancy
 from awaab.triage import Category, Facts, Occupants, Severity, TriageResult, triage
 from relay_core.security import mask_phone
@@ -153,6 +153,15 @@ TOOL_SPECS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "send_photo_link",
+        "description": (
+            "Text the caller a link to send a photo of the problem while they stay on the line. "
+            "Offer it for anything visible (mould, damp, leaks, damage, wiring), but not for gas "
+            "or fire. Keep talking while they take it; the result arrives on its own."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "end_call",
         "description": (
             "Hang up after you have said goodbye, once the caller has nothing else to report."
@@ -182,6 +191,8 @@ class CallTools:
     asked: set[str] = field(default_factory=set)
     questions_asked: int = 0
     ending: bool = False
+    photo_link: Callable[[str], str] | None = None  # call_sid -> upload URL
+    texts: list[dict[str, Any]] = field(default_factory=list)
     trace: list[dict[str, Any]] = field(default_factory=list)
 
     async def run(self, name: str, args: dict[str, Any]) -> Any:
@@ -383,7 +394,12 @@ class CallTools:
             awaab_applies=case.awaab_applies,
             deadline_words=spoken.get("words"),
         )
-        record: dict[str, Any] = {"to": mask_phone(self.caller), "body": body}
+        case.sms = self.texts  # the same list: later texts show on the case too
+        await self._text(body, kind="confirmation")
+        return self._case_reply(case)
+
+    async def _text(self, body: str, *, kind: str) -> str:
+        record: dict[str, Any] = {"kind": kind, "to": mask_phone(self.caller), "body": body}
         if is_uk_mobile(self.caller):
             try:
                 record["sid"] = await self.messenger.send(self.caller, body)
@@ -392,15 +408,52 @@ class CallTools:
                 record["status"] = f"failed: {type(exc).__name__}"
         else:
             record["status"] = "not_sent_non_uk"  # shown on the dashboard instead
-        case.sms.append(record)
-        return self._case_reply(case)
+        self.texts.append(record)
+        return str(record["status"])
+
+    async def _tool_send_photo_link(self) -> dict[str, Any]:
+        if self.photo_link is None:
+            raise ToolError("Photo upload isn't available on this line; carry on without it.")
+        if not is_uk_mobile(self.caller):
+            return {"sent": False, "say": "I can't text this number, so we'll carry on without."}
+        link = self.photo_link(self.call_sid)
+        status = await self._text(
+            photo_request(landlord=self.store.landlord, link=link), kind="photo_link"
+        )
+        return {"sent": status == "sent"}
+
+    def apply_photo(self, assessment: dict[str, Any], severity: Severity) -> dict[str, Any]:
+        """Fold a photo assessment into the call. Severity can only go up."""
+        before = self.severity_floor
+        after = max(before, severity)
+        self.severity_floor = after
+        out: dict[str, Any] = {
+            **assessment,
+            "severity_before": SEVERITY_WORDS[before],
+            "severity_now": SEVERITY_WORDS[after],
+            "raised": after > before,
+        }
+        if self.result is not None and after > self.result.severity:
+            reasons = [*self.result.reasons, f"Photo: {assessment.get('evidence', '')}".strip()]
+            sources = {**self.result.sources, "photo": severity}
+            self.result = self.result.model_copy(
+                update={"severity": after, "reasons": reasons, "sources": sources}
+            )
+            case = self.store.case_for_call(self.call_sid)
+            stored, spoken = self._deadlines()
+            if case is not None:
+                case.severity, case.reasons, case.deadlines = after, reasons, stored
+            out["say_deadline"] = spoken["say"]
+        self.trace.append({"at": self.now().isoformat(), "tool": "assess_photo", "result": out})
+        return out
 
     async def _tool_end_call(self) -> dict[str, Any]:
         self.ending = True
         return {"ending": True}
 
     def _case_reply(self, case: Case) -> dict[str, Any]:
-        status = case.sms[0]["status"] if case.sms else "none"
+        confirmations = [t for t in case.sms if t.get("kind") == "confirmation"]
+        status = confirmations[0]["status"] if confirmations else "none"
         return {
             "reference": case.reference,
             "say_reference": spell_reference(case.reference),
