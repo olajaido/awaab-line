@@ -159,8 +159,11 @@ resource "aws_iam_role_policy" "task" {
 # ---- networking: internal ALB, reachable only through the CloudFront VPC origin ---------------
 
 resource "aws_security_group" "alb" {
-  name        = "${var.name}-alb"
-  description = "Internal ALB: HTTP from CloudFront origin-facing addresses only"
+  name = "${var.name}-alb"
+  # Ingress is the CloudFront origin-facing prefix list (see alb_from_cloudfront). The description
+  # keeps its v0.1.0 wording on purpose: changing an SG description forces replacement, and this
+  # SG has a fixed name and a live ALB attached, so a replace fails or takes the service down.
+  description = "Internal ALB: HTTP from CloudFront VPC origin ENIs inside the VPC only"
   vpc_id      = var.vpc_id
   tags        = merge(var.tags, { Name = "${var.name}-alb" })
 }
