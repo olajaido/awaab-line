@@ -28,12 +28,18 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - uses: hashicorp/setup-terraform@v3
+      # Pinned (HCSEC-2026-64): exact Terraform, action by commit SHA, lock file read-only.
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3, Aug 2024
         with:
-          terraform_version: "1.17.3"
+          terraform_version: "1.14.2"
+          terraform_wrapper: false
       - run: terraform fmt -check -recursive infra
-      - run: terraform init -backend=false -input=false && terraform validate
+      - name: validate and plan test (mocked providers, no AWS)
         working-directory: infra/envs/demo
+        run: |
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+          terraform test
       - uses: bridgecrewio/checkov-action@v12
         with:
           directory: infra

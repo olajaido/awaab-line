@@ -1,9 +1,11 @@
 # Awaab Line demo environment (us-east-1). Nothing here is applied without the owner's go-ahead.
 terraform {
-  required_version = ">= 1.10"
+  # Exact pins (HCSEC-2026-64): all published before the 5 Dec 2026 HashiCorp intrusion.
+  # Never `init -upgrade`; the committed lock file holds the checksums.
+  required_version = "= 1.14.2"
   required_providers {
-    aws    = { source = "hashicorp/aws", version = "~> 6.75" }
-    random = { source = "hashicorp/random", version = "~> 3.9" }
+    aws    = { source = "hashicorp/aws", version = "= 6.75.0" }
+    random = { source = "hashicorp/random", version = "= 3.9.1" }
   }
   # Remote state with native S3 locking (no DynamoDB lock table). Values come from
   # backend.hcl at init time: terraform init -backend-config=backend.hcl
@@ -76,7 +78,6 @@ module "service" {
   source             = "../../modules/fargate-wss-service"
   name               = local.name
   vpc_id             = module.network.vpc_id
-  vpc_cidr           = module.network.vpc_cidr
   private_subnet_ids = module.network.private_subnet_ids
   image_tag          = var.image_tag
   edge_mode          = "cloudfront_default"
