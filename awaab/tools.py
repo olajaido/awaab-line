@@ -240,7 +240,13 @@ class CallTools:
         entry["result"] = out
         entry["ms"] = round((time.perf_counter() - started) * 1000, 1)
         self.trace.append(entry)
+        self._persist()
         return out
+
+    def _persist(self) -> None:
+        case = self.store.case_for_call(self.call_sid)
+        if case is not None:
+            self.store.save(case)
 
     # -- identity ---------------------------------------------------------------------------
 
@@ -475,6 +481,7 @@ class CallTools:
                 case.severity, case.reasons, case.deadlines = after, reasons, stored
             out["say_deadline"] = spoken["say"]
         self.trace.append({"at": self.now().isoformat(), "tool": "assess_photo", "result": out})
+        self._persist()
         return out
 
     async def _tool_find_contractor_slots(self) -> dict[str, Any]:
@@ -525,6 +532,7 @@ class CallTools:
         """Keep the transcript for the dashboard (synthetic tenancies; numbers never stored)."""
         if text.strip():
             self.transcript.append({"at": self.now().isoformat(), "who": who, "text": text})
+            self._persist()
 
     def _appointment_record(self, slot: Slot) -> dict[str, str]:
         return {

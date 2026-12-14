@@ -149,13 +149,28 @@ def create(
         import anthropic
 
         client = anthropic.AsyncAnthropic()
-    store = store or MemoryStore.synthetic(aliases_from_env(os.environ.get("DEMO_CALLER_ALIASES")))
+    aliases = aliases_from_env(os.environ.get("DEMO_CALLER_ALIASES"))
+    if store is None:
+        table = os.environ.get("CASES_TABLE")
+        if table:
+            from awaab.aws import DynamoStore
+
+            store = DynamoStore.from_env(table, aliases)
+        else:
+            store = MemoryStore.synthetic(aliases)
     if messenger is None:
         messenger = TwilioMessenger.from_env()
         if messenger is None:
             log.warning("TWILIO_ACCOUNT_SID or TWILIO_SMS_FROM missing: texts are recorded only")
             messenger = RecordingMessenger()
-    sink = sink or MemoryPhotoSink()
+    if sink is None:
+        bucket = os.environ.get("PHOTO_BUCKET")
+        if bucket:
+            from awaab.aws import S3PhotoSink
+
+            sink = S3PhotoSink(bucket)
+        else:
+            sink = MemoryPhotoSink()
     holidays = dl.BankHolidays.bundled()
     links = PhotoLinks()
     calendar = Calendar(store.contractors, holidays)
