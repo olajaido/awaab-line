@@ -30,6 +30,7 @@ LIVE_EFFORT = "low"
 MAX_TOOL_ROUNDS = 6
 CHARS_PER_SECOND = 14.0  # rough TTS pace, to let the goodbye finish before hanging up
 HANGUP_GRACE_S = 1.0
+MAX_HANGUP_DELAY_S = 10.0  # a goodbye is short; never leave the line open longer than this
 
 
 def opening_line(landlord: str) -> str:
@@ -45,7 +46,9 @@ You are the automated repairs line for {landlord}, a social landlord in England.
 you to report problems in their homes. Everything you write is read aloud on a phone call by \
 text-to-speech.
 
-The phone system has already said: "{opening_line(landlord)}"
+The phone system has already said: "{opening_line(landlord)}" Never repeat that \
+introduction. If the caller just says hello or asks if anyone is there, say "Yes, I'm here" \
+and ask what the problem is.
 
 How you speak
 - One or two short sentences per turn. Plain British English. No lists, headings, markdown, \
@@ -73,7 +76,8 @@ health condition at home, call check_vulnerability.
 using the say text exactly as written. Then call find_contractor_slots, offer the slots using \
 their say text, and call book_appointment with the one the caller picks. Read the reference \
 using say_reference. Say a text message is on its way only if text_message is "sent".
-8. Ask if there's anything else. When they're done, say a short goodbye and call end_call.
+8. Ask if there's anything else. When they're done, say a short goodbye and call end_call in \
+the same reply. Say nothing after end_call; the call is over.
 
 Rules
 - Never state a date, time, deadline, legal duty or priority unless a tool gave it to you, and \
@@ -144,6 +148,10 @@ class AwaabCall(BaseHandler):
     async def on_prompt(self, text: str) -> None:
         if self.conv is None or self.tools is None or self.call.ended:
             return
+        if self.tools.ending:
+            # The goodbye is done and the hang-up is scheduled: don't start a new turn.
+            self.tools.say("caller", text)
+            return
         self.conv.add_user(text)
         self.tools.say("caller", text)
         await self._respond()
@@ -177,6 +185,7 @@ class AwaabCall(BaseHandler):
             on_text=speak,
             tool_runner=self.tools.run,
             interrupted=self.call.interrupted,
+            stop_after_tools=lambda: self.tools is not None and self.tools.ending,
         )
         await self.call.send_text("", last=True)
         self.tools.say("agent", result.text + (" [interrupted]" if result.interrupted else ""))
@@ -187,7 +196,9 @@ class AwaabCall(BaseHandler):
             result.total_ms,
         )
         if self.tools.ending and self._hangup is None:
-            delay = len(result.text) / CHARS_PER_SECOND + HANGUP_GRACE_S
+            # Only the words of the final reply are still being spoken; cap the wait so the
+            # line always closes even if the model said more than a goodbye.
+            delay = min(len(result.text) / CHARS_PER_SECOND + HANGUP_GRACE_S, MAX_HANGUP_DELAY_S)
             self._hangup = asyncio.create_task(self._end_after(delay))
 
     async def on_interrupt(self, heard: str, duration_ms: int) -> None:

@@ -61,6 +61,14 @@ always holds. With more than one, move call state to a shared store before scali
 
 ## Changes
 
+### v0.1.4 (14 Dec 2026)
+
+- `stream_turn(..., stop_after_tools=fn)`: checked after each tool round; when it returns True
+  the turn ends without another model call (use it after an end-call tool so nothing is spoken
+  after the goodbye).
+- Text from a later tool round now starts with a space when the earlier round ended mid-line,
+  so spoken text and transcripts no longer read "now.Thanks".
+
 ### v0.1.3 (14 Dec 2026)
 
 - **Fix (Terraform module):** v0.1.1 reworded the ALB security group's `description`, which
