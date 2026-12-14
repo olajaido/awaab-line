@@ -61,6 +61,13 @@ always holds. With more than one, move call state to a shared store before scali
 
 ## Changes
 
+### v0.1.3 (14 Dec 2026)
+
+- **Fix (Terraform module):** v0.1.1 reworded the ALB security group's `description`, which
+  forces the SG to be replaced. On a deployed stack that fails (fixed name, live ALB attached).
+  The original wording is restored, so upgrading from v0.1.0 plans no SG replacement. Skip
+  v0.1.1 and v0.1.2 for an existing stack; go straight to v0.1.3.
+
 ### v0.1.2
 
 - `RelayCall.schedule_turn(fn, *args)`: queue a turn for an event that arrives outside the
