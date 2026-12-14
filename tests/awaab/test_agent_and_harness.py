@@ -135,3 +135,31 @@ async def test_reconnect_does_not_repeat_greeting() -> None:
     )
     await h.on_setup({"from": "+447700900101", "connectionType": "reconnect"})
     assert wire.sent == []
+
+
+async def test_call_always_ends_after_goodbye(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Live call 14 Dec: a long post-goodbye summary was spoken and the line stayed open."""
+    monkeypatch.setattr(agent_mod, "MAX_HANGUP_DELAY_S", 0.01)
+    wire = Wire()
+    call = RelayCall("CAend", wire, silence_timeout_s=None)
+    client = FakeAgentClient(
+        [
+            round_(text("Goodbye. " + "x" * 2000), tool("end_call", {}, "b")),
+            round_(text("STAFF SUMMARY")),
+        ]
+    )
+    h = AwaabCall(
+        call,
+        client=client,
+        store=MemoryStore.synthetic(),
+        messenger=RecordingMessenger(),
+        holidays=dl.BankHolidays.bundled(),
+        now=lambda: FRI,
+    )
+    await h.on_setup({"from": "+447700900101"})
+    await h.on_prompt("That's all, thanks.")
+    await h.on_prompt("Bye!")  # caller talks over the goodbye: no new turn
+    await asyncio.sleep(0.05)
+    assert len(client.requests) == 1  # nothing generated after end_call
+    assert wire.sent[-1]["type"] == "end"
+    assert not any("STAFF SUMMARY" in str(m.get("token")) for m in wire.sent)

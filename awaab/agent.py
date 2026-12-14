@@ -30,6 +30,7 @@ LIVE_EFFORT = "low"
 MAX_TOOL_ROUNDS = 6
 CHARS_PER_SECOND = 14.0  # rough TTS pace, to let the goodbye finish before hanging up
 HANGUP_GRACE_S = 1.0
+MAX_HANGUP_DELAY_S = 10.0  # a goodbye is short; never leave the line open longer than this
 
 
 def opening_line(landlord: str) -> str:
@@ -147,6 +148,10 @@ class AwaabCall(BaseHandler):
     async def on_prompt(self, text: str) -> None:
         if self.conv is None or self.tools is None or self.call.ended:
             return
+        if self.tools.ending:
+            # The goodbye is done and the hang-up is scheduled: don't start a new turn.
+            self.tools.say("caller", text)
+            return
         self.conv.add_user(text)
         self.tools.say("caller", text)
         await self._respond()
@@ -191,7 +196,9 @@ class AwaabCall(BaseHandler):
             result.total_ms,
         )
         if self.tools.ending and self._hangup is None:
-            delay = len(result.text) / CHARS_PER_SECOND + HANGUP_GRACE_S
+            # Only the words of the final reply are still being spoken; cap the wait so the
+            # line always closes even if the model said more than a goodbye.
+            delay = min(len(result.text) / CHARS_PER_SECOND + HANGUP_GRACE_S, MAX_HANGUP_DELAY_S)
             self._hangup = asyncio.create_task(self._end_after(delay))
 
     async def on_interrupt(self, heard: str, duration_ms: int) -> None:
