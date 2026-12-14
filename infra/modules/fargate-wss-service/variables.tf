@@ -13,8 +13,9 @@ variable "vpc_id" {
 }
 
 variable "vpc_cidr" {
-  description = "VPC CIDR. CloudFront VPC origin ENIs live inside it, so it bounds ALB ingress."
+  description = "Deprecated since v0.1.1 and unused: ALB ingress now uses the CloudFront origin-facing prefix list. Kept so existing callers keep working."
   type        = string
+  default     = null
 }
 
 variable "private_subnet_ids" {
@@ -84,8 +85,14 @@ variable "secrets_kms_key_arns" {
   default     = []
 }
 
+variable "attach_task_policy" {
+  description = "Attach task_role_policy_json to the task role. A plain bool so the count is known at plan, even when the policy references ARNs created in the same apply."
+  type        = bool
+  default     = false
+}
+
 variable "task_role_policy_json" {
-  description = "Least-privilege IAM policy for the app itself (DynamoDB table, S3 prefix...). Null for none."
+  description = "Least-privilege IAM policy for the app itself (DynamoDB table, S3 prefix...). Used only when attach_task_policy is true."
   type        = string
   default     = null
 }
