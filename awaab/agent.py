@@ -15,6 +15,7 @@ from typing import Any
 
 from awaab import deadlines as dl
 from awaab.photos import PhotoAssessment
+from awaab.slots import Calendar
 from awaab.sms import Messenger
 from awaab.store import Store
 from awaab.tools import TOOL_SPECS, CallTools
@@ -69,8 +70,9 @@ health condition at home, call check_vulnerability.
 5. If a tool result has say_now, say that first, straight away.
 6. If the history shows a repeat problem, acknowledge it briefly and sincerely.
 7. When you have the facts, call compute_deadlines and create_case together. Give the deadline \
-using the say text exactly as written. Read the reference using say_reference. Say a text \
-message is on its way only if text_message is "sent".
+using the say text exactly as written. Then call find_contractor_slots, offer the slots using \
+their say text, and call book_appointment with the one the caller picks. Read the reference \
+using say_reference. Say a text message is on its way only if text_message is "sent".
 8. Ask if there's anything else. When they're done, say a short goodbye and call end_call.
 
 Rules
@@ -101,8 +103,10 @@ class AwaabCall(BaseHandler):
         model: str = MODEL,
         photo_link: Callable[[str], str] | None = None,
         registry: dict[str, AwaabCall] | None = None,
+        calendar: Calendar | None = None,
     ) -> None:
         super().__init__(call)
+        self.calendar = calendar
         self.photo_link = photo_link
         self.registry = registry if registry is not None else {}
         self.client, self.store, self.messenger = client, store, messenger
@@ -122,6 +126,7 @@ class AwaabCall(BaseHandler):
             now=self.now,
             aware_at=self.now(),
             photo_link=self.photo_link,
+            calendar=self.calendar,
         )
         self.registry[self.call.call_sid] = self
         self.conv = ClaudeConversation(
@@ -134,11 +139,13 @@ class AwaabCall(BaseHandler):
         log.info("call %s from %s", self.call.call_sid, mask_phone(caller))
         if setup.get("connectionType") != "reconnect":
             await self.call.say(opening_line(self.store.landlord))
+            self.tools.say("agent", opening_line(self.store.landlord))
 
     async def on_prompt(self, text: str) -> None:
         if self.conv is None or self.tools is None or self.call.ended:
             return
         self.conv.add_user(text)
+        self.tools.say("caller", text)
         await self._respond()
 
     def photo_arrived(self, assessment: PhotoAssessment) -> None:
@@ -172,6 +179,7 @@ class AwaabCall(BaseHandler):
             interrupted=self.call.interrupted,
         )
         await self.call.send_text("", last=True)
+        self.tools.say("agent", result.text + (" [interrupted]" if result.interrupted else ""))
         log.info(
             "turn tools=%s first_token_ms=%s total_ms=%.0f",
             result.tool_calls,

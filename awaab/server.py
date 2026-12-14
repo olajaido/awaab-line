@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse
 
 from awaab import deadlines as dl
 from awaab.agent import AwaabCall
+from awaab.dashboard import add_dashboard_routes
 from awaab.photos import (
     MAX_BYTES,
     MemoryPhotoSink,
@@ -27,6 +28,7 @@ from awaab.photos import (
     assess_photo,
     sniff_image,
 )
+from awaab.slots import Calendar
 from awaab.sms import Messenger, RecordingMessenger, TwilioMessenger
 from awaab.store import MemoryStore, Store
 from relay_core import security
@@ -156,6 +158,7 @@ def create(
     sink = sink or MemoryPhotoSink()
     holidays = dl.BankHolidays.bundled()
     links = PhotoLinks()
+    calendar = Calendar(store.contractors, holidays)
     live: dict[str, AwaabCall] = {}
 
     def factory(call: RelayCall) -> AwaabCall:
@@ -167,6 +170,7 @@ def create(
             holidays=holidays,
             photo_link=lambda sid: settings.https_url(f"/p/{links.issue(sid)}"),
             registry=live,
+            calendar=calendar,
         )
 
     app = create_app(factory, settings)
@@ -179,5 +183,6 @@ def create(
         live=live,
         landlord=store.landlord,
     )
+    add_dashboard_routes(app, settings=settings, store=store, live=live)
     app.state.awaab_live = live
     return app

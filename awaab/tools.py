@@ -21,7 +21,8 @@ from typing import Any
 from pydantic import ValidationError
 
 from awaab import deadlines as dl
-from awaab.sms import Messenger, confirmation, is_uk_mobile, photo_request
+from awaab.slots import Calendar, Slot
+from awaab.sms import Messenger, appointment, confirmation, is_uk_mobile, photo_request
 from awaab.store import Case, Store, Tenancy
 from awaab.triage import Category, Facts, Occupants, Severity, TriageResult, triage
 from relay_core.security import mask_phone
@@ -162,6 +163,27 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
+        "name": "find_contractor_slots",
+        "description": (
+            "Free visit slots from the right repair team that finish before the legal deadline. "
+            "Call after record_hazard_facts. Offer the caller up to three, using each say text."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "book_appointment",
+        "description": (
+            "Book the slot the caller chose, by its slot_id from find_contractor_slots. If it "
+            "has just gone, offer another."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"slot_id": {"type": "string", "maxLength": 40}},
+            "required": ["slot_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "end_call",
         "description": (
             "Hang up after you have said goodbye, once the caller has nothing else to report."
@@ -192,7 +214,11 @@ class CallTools:
     questions_asked: int = 0
     ending: bool = False
     photo_link: Callable[[str], str] | None = None  # call_sid -> upload URL
+    calendar: Calendar | None = None
+    offered: dict[str, Slot] = field(default_factory=dict)
+    booked: Slot | None = None
     texts: list[dict[str, Any]] = field(default_factory=list)
+    transcript: list[dict[str, str]] = field(default_factory=list)
     trace: list[dict[str, Any]] = field(default_factory=list)
 
     async def run(self, name: str, args: dict[str, Any]) -> Any:
@@ -385,14 +411,18 @@ class CallTools:
             aware_at=self.aware_at,
             deadlines=stored,
             trace=self.trace,
+            transcript=self.transcript,
         )
         case = self.store.put_case(case)
+        if self.booked is not None:
+            case.appointment = self._appointment_record(self.booked)
         body = confirmation(
             landlord=self.store.landlord,
             reference=case.reference,
             severity=case.severity,
             awaab_applies=case.awaab_applies,
             deadline_words=spoken.get("words"),
+            appointment_words=self.booked.spoken(self.now()) if self.booked else None,
         )
         case.sms = self.texts  # the same list: later texts show on the case too
         await self._text(body, kind="confirmation")
@@ -446,6 +476,63 @@ class CallTools:
             out["say_deadline"] = spoken["say"]
         self.trace.append({"at": self.now().isoformat(), "tool": "assess_photo", "result": out})
         return out
+
+    async def _tool_find_contractor_slots(self) -> dict[str, Any]:
+        if self.result is None:
+            raise ToolError("Record the hazard facts first.")
+        if self.calendar is None:
+            raise ToolError("Booking isn't available on this line; the team will call back.")
+        stored, _ = self._deadlines()
+        due = stored.get("make_safe_by") or stored.get("investigate_by")
+        by = datetime.fromisoformat(due) if due else None
+        slots = self.calendar.free_slots(
+            self.result.category, self.result.severity, self.now(), by
+        )[:3]
+        self.offered = {s.id: s for s in slots}
+        if not slots:
+            return {
+                "slots": [],
+                "say": "I can't see a visit before the deadline, so the team will call you today "
+                "to arrange it.",
+            }
+        return {"slots": [{"slot_id": s.id, "say": s.spoken(self.now())} for s in slots]}
+
+    async def _tool_book_appointment(self, slot_id: str) -> dict[str, Any]:
+        if self.calendar is None:
+            raise ToolError("Booking isn't available on this line.")
+        slot = self.offered.get(slot_id)
+        if slot is None:
+            raise ToolError("Use a slot_id from the latest find_contractor_slots result.")
+        if not self.calendar.book(slot, self.call_sid):
+            self.offered.pop(slot_id)
+            return {"booked": False, "say": "Sorry, that slot has just been taken."}
+        self.booked = slot
+        words = slot.spoken(self.now())
+        case = self.store.case_for_call(self.call_sid)
+        if case is not None:
+            case.appointment = self._appointment_record(slot)
+            await self._text(
+                appointment(
+                    landlord=self.store.landlord,
+                    reference=case.reference,
+                    appointment_words=words,
+                ),
+                kind="appointment",
+            )
+        return {"booked": True, "say": f"That's booked for {words}."}
+
+    def say(self, who: str, text: str) -> None:
+        """Keep the transcript for the dashboard (synthetic tenancies; numbers never stored)."""
+        if text.strip():
+            self.transcript.append({"at": self.now().isoformat(), "who": who, "text": text})
+
+    def _appointment_record(self, slot: Slot) -> dict[str, str]:
+        return {
+            "slot_id": slot.id,
+            "start": slot.start.isoformat(),
+            "end": slot.end.isoformat(),
+            "contractor": slot.contractor,
+        }
 
     async def _tool_end_call(self) -> dict[str, Any]:
         self.ending = True

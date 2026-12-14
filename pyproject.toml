@@ -35,4 +35,4 @@ include = ["relay_core*", "awaab*"]
 
 [tool.setuptools.package-data]
 relay_core = ["VERSION", "VENDORED_FROM"]
-awaab = ["data/*.json"]
+awaab = ["data/*.json", "*.html"]

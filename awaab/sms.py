@@ -29,6 +29,7 @@ def confirmation(
     severity: Severity,
     awaab_applies: bool,
     deadline_words: str | None,
+    appointment_words: str | None = None,
 ) -> str:
     head = f"{landlord}: we've logged your report, reference {reference}."
     if severity >= Severity.EXTERNAL_EMERGENCY:
@@ -45,7 +46,15 @@ def confirmation(
         )
     else:
         body = "We'll contact you to arrange the repair."
-    return f"{head} {body} Please quote your reference if you contact us."
+    visit = f" A repair visit is booked {appointment_words}." if appointment_words else ""
+    return f"{head} {body}{visit} Please quote your reference if you contact us."
+
+
+def appointment(*, landlord: str, reference: str, appointment_words: str) -> str:
+    return (
+        f"{landlord}: for reference {reference}, a repair visit is booked "
+        f"{appointment_words}. Please make sure someone is home."
+    )
 
 
 def photo_request(*, landlord: str, link: str) -> str:
