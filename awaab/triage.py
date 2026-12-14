@@ -106,6 +106,7 @@ class TriageResult(BaseModel):
     reasons: list[str]
     sources: dict[str, Severity]
     questions: list[str]
+    question_keys: list[str] = []
 
 
 def _cold_season(today: date) -> bool:
@@ -231,9 +232,9 @@ def triage(
         reasons.append("Outside Awaab's Law (not a social landlord's building fault)")
 
     asked = asked or set()
-    questions = [q for key, q in _QUESTIONS.get(facts.category, []) if key not in asked]
+    pending = [(key, q) for key, q in _QUESTIONS.get(facts.category, []) if key not in asked]
     if severity >= Severity.EMERGENCY:
-        questions = []  # no more questions once it is an emergency: act
+        pending = []  # no more questions once it is an emergency: act
     return TriageResult(
         category=facts.category,
         severity=severity,
@@ -241,5 +242,6 @@ def triage(
         human_review=facts.uncertain or facts.tenure_social is None,
         reasons=reasons,
         sources=sources,
-        questions=questions[:2],
+        questions=[q for _, q in pending[:2]],
+        question_keys=[key for key, _ in pending[:2]],
     )
