@@ -2,16 +2,20 @@
 
 Public by design for judges, so it shows synthetic tenancies only, masks phone numbers, keeps
 the latest calls only, and has no write routes. CloudFront and WAF sit in front; the origin
-header check applies as on every other route.
+header check applies as on every other route. Staff who open /staff?key=<STAFF_TOKEN> get a
+cookie that also shows the call summary and any address an unidentified caller gave.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from awaab.store import Case, Store
 from awaab.tools import SEVERITY_WORDS, CallTools
@@ -48,6 +52,7 @@ def _from_tools(t: CallTools, live: bool) -> dict[str, Any]:
         "call": t.call_sid[-6:],
         "live": live,
         "tenant": t.tenancy.first_name if t.tenancy else None,
+        "address_given": out.get("address_given") or t.address_given,
         "caller": mask_phone(t.caller),
         "severity": out.get("severity") or (SEVERITY_WORDS[sev] if sev is not None else None),
         "category": out.get("category") or (t.result.category.value if t.result else None),
@@ -71,13 +76,38 @@ def _from_case(c: Case) -> dict[str, Any]:
         "appointment": c.appointment,
         "reasons": c.reasons,
         "summary": c.summary,
+        "caller_name": c.caller_name,
+        "address_given": c.address_given,
+        "handoff": c.handoff,
         "texts": _scrub(c.sms),
         "trace": _scrub(c.trace),
         "transcript": c.transcript,
     }
 
 
-def snapshot(store: Store, live: dict[str, AwaabCall]) -> list[dict[str, Any]]:
+STAFF_COOKIE = "awaab_staff"
+
+
+def _public(call: dict[str, Any]) -> dict[str, Any]:
+    """The open dashboard: no free-text summary and only the area of an address a caller gave."""
+    out = {k: v for k, v in call.items() if k != "summary"}
+    a = call.get("address_given")
+    if a:
+        out["address_given"] = {"district": a.get("district"), "valid": a.get("valid")}
+    return out
+
+
+def staff_cookie_value(token: str) -> str:
+    return hashlib.sha256(f"awaab-staff:{token}".encode()).hexdigest()
+
+
+def snapshot(
+    store: Store, live: dict[str, AwaabCall], *, staff: bool = True
+) -> list[dict[str, Any]]:
+    return [c if staff else _public(c) for c in _snapshot(store, live)]
+
+
+def _snapshot(store: Store, live: dict[str, AwaabCall]) -> list[dict[str, Any]]:
     seen: set[str] = set()
     calls: list[dict[str, Any]] = []
     for handler in list(live.values()):
@@ -104,11 +134,37 @@ def add_dashboard_routes(
             return HTMLResponse("Not found", status_code=404)
         return HTMLResponse(_PAGE.read_text(), headers={"Cache-Control": "no-store"})
 
+    token = os.environ.get("STAFF_TOKEN", "")
+
+    def is_staff(request: Request) -> bool:
+        got = request.cookies.get(STAFF_COOKIE, "")
+        return bool(token) and hmac.compare_digest(got, staff_cookie_value(token))
+
+    @app.get("/staff")
+    async def staff_login(request: Request, key: str = "") -> Response:
+        if not origin_ok(request) or not token or not hmac.compare_digest(key, token):
+            return HTMLResponse("Not found", status_code=404)
+        resp = RedirectResponse("/dashboard", status_code=303)
+        resp.set_cookie(
+            STAFF_COOKIE,
+            staff_cookie_value(token),
+            max_age=12 * 3600,
+            httponly=True,
+            secure=True,
+            samesite="strict",
+        )
+        return resp
+
     @app.get("/dashboard/api")
     async def dashboard_api(request: Request) -> JSONResponse:
         if not origin_ok(request):
             return JSONResponse({"error": "not found"}, status_code=404)
+        staff = is_staff(request)
         return JSONResponse(
-            {"landlord": store.landlord, "calls": snapshot(store, live)},
+            {
+                "landlord": store.landlord,
+                "staff": staff,
+                "calls": snapshot(store, live, staff=staff),
+            },
             headers={"Cache-Control": "no-store"},
         )

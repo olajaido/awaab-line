@@ -57,6 +57,9 @@ class Case:
     appointment: dict[str, str] | None = None
     trace: list[dict[str, Any]] = field(default_factory=list)
     transcript: list[dict[str, str]] = field(default_factory=list)
+    caller_name: str | None = None  # from the tenancy record, only when identified
+    address_given: dict[str, Any] | None = None  # what an unidentified caller told us
+    handoff: dict[str, Any] | None = None  # email to the repairs team
 
 
 class Store(Protocol):

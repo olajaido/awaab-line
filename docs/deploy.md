@@ -88,6 +88,10 @@ Optional, each switched on by a repo variable:
 | `twilio-account-sid` | `AC…` | `SMS_ENABLED=true` |
 | `twilio-sms-from` | UK-capable sender or Messaging Service `MG…` | `SMS_ENABLED=true` |
 | `demo-caller-aliases` | `+447…=T-1001` (your mobile → synthetic tenancy; comma-separated) | `DEMO_ALIASES_ENABLED=true` |
+| `resend-api-key` (SecureString) | Resend API key (`re_…`) | `EMAIL_ENABLED=true` |
+| `email-from` | `Awaab Line <onboarding@resend.dev>` until you verify a domain | `EMAIL_ENABLED=true` |
+| `repairs-email` | Inbox for case emails. Without a verified domain Resend only delivers to your own Resend account email | `EMAIL_ENABLED=true` |
+| `staff-token` (SecureString) | Long random string; open `/staff?key=<token>` once to unlock the staff view | `STAFF_VIEW_ENABLED=true` |
 
 The aliases hold your real number, so they live only in SSM. Texts go to UK mobiles only;
 for everyone else the dashboard shows the message instead.
@@ -116,6 +120,17 @@ Until `AWS_PLAN_ROLE_ARN` exists, every deploy job is skipped, so CI stays green
   `https://<id>.cloudfront.net/twiml`, HTTP POST.
 - Confirm the SNS subscription email.
 - Dashboard: `https://<id>.cloudfront.net/dashboard` (public, read-only, masked numbers).
+
+## Texts show "sent" but don't arrive
+
+"sent" means Twilio accepted the message. Delivery comes back later through the status callback
+(`/sms/status`), and the dashboard then shows `delivered` or `undelivered (Twilio error NNNNN)`.
+Common causes for UK mobiles:
+
+- **Geo permissions:** Console → Messaging → Settings → Geo permissions → enable United Kingdom.
+- **Sender:** a US long code or toll-free number in the Messaging Service is often filtered by UK
+  networks (error 30007/30008). Add an alphanumeric sender ID (for example `Northmere`) to the
+  Messaging Service; the UK accepts these without registration, one-way only.
 
 ## Supply chain pins (HCSEC-2026-64)
 

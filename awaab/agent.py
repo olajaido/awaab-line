@@ -59,7 +59,8 @@ mention tool names, JSON, severity labels or internal reasons.
 
 What to do
 1. At the start, call identify_caller and get_repair_history together. If nobody is found, ask \
-for their postcode and house or flat number, then call identify_caller again with them. Once \
+for their postcode, house or flat number and street, then call identify_caller again with them. \
+Follow its next instruction. Once \
 you know their first name, use it.
 2. Let them describe the problem. Call record_hazard_facts as soon as you know what kind of \
 problem it is, and again whenever you learn more. Only set facts the caller actually told you. \
@@ -108,8 +109,12 @@ class AwaabCall(BaseHandler):
         photo_link: Callable[[str], str] | None = None,
         registry: dict[str, AwaabCall] | None = None,
         calendar: Calendar | None = None,
+        extras: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(call)
+        # Optional CallTools wiring: postcode_lookup, mailer, sms_status_url, staff_url.
+        self.extras = extras or {}
+        self._background: set[asyncio.Task[Any]] = set()
         self.calendar = calendar
         self.photo_link = photo_link
         self.registry = registry if registry is not None else {}
@@ -131,6 +136,7 @@ class AwaabCall(BaseHandler):
             aware_at=self.now(),
             photo_link=self.photo_link,
             calendar=self.calendar,
+            **self.extras,
         )
         self.registry[self.call.call_sid] = self
         self.conv = ClaudeConversation(
@@ -200,12 +206,20 @@ class AwaabCall(BaseHandler):
             # line always closes even if the model said more than a goodbye.
             delay = min(len(result.text) / CHARS_PER_SECOND + HANGUP_GRACE_S, MAX_HANGUP_DELAY_S)
             self._hangup = asyncio.create_task(self._end_after(delay))
+            self._send_handoff()
 
     async def on_interrupt(self, heard: str, duration_ms: int) -> None:
         if self.conv is not None:
             self.conv.note_interruption(heard)
 
+    def _send_handoff(self) -> None:
+        if self.tools is not None and self.tools.mailer is not None:
+            task = asyncio.create_task(self.tools.handoff())
+            self._background.add(task)
+            task.add_done_callback(self._background.discard)
+
     async def on_close(self) -> None:
+        self._send_handoff()  # caller hung up before the goodbye; handoff() runs once
         if self.registry.get(self.call.call_sid) is self:
             del self.registry[self.call.call_sid]
 

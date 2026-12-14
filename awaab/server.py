@@ -16,11 +16,13 @@ import os
 import re
 
 from fastapi import FastAPI, Request, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
 from awaab import deadlines as dl
+from awaab import postcodes
 from awaab.agent import AwaabCall
 from awaab.dashboard import add_dashboard_routes
+from awaab.mail import Mailer, ResendMailer
 from awaab.photos import (
     MAX_BYTES,
     MemoryPhotoSink,
@@ -32,6 +34,7 @@ from awaab.photos import (
 from awaab.slots import Calendar
 from awaab.sms import Messenger, RecordingMessenger, TwilioMessenger
 from awaab.store import MemoryStore, Store
+from awaab.tools import apply_sms_status
 from relay_core import security
 from relay_core.call import RelayCall
 from relay_core.server import ORIGIN_HEADER, RelaySettings, create_app
@@ -57,6 +60,42 @@ def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
 button,input{{font-size:1.1rem}}button{{padding:.7rem 1.4rem;margin-top:1rem}}</style></head>
 <body><h1>{html.escape(title)}</h1>{body}</body></html>"""
     return HTMLResponse(doc, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def add_sms_status_route(
+    app: FastAPI, *, settings: RelaySettings, store: Store, live: dict[str, AwaabCall]
+) -> None:
+    """Twilio message status callbacks: shows delivered / undelivered and the error code."""
+
+    @app.post("/sms/status")
+    async def sms_status(request: Request) -> Response:
+        if not security.origin_secret_ok(
+            settings.origin_verify_secret, request.headers.get(ORIGIN_HEADER)
+        ):
+            return Response(status_code=404)
+        form = {k: str(v) for k, v in (await request.form()).items()}
+        if settings.validate_signatures:
+            url = settings.https_url("/sms/status") + "?" + request.url.query
+            if not security.validate_signature(
+                settings.twilio_auth_token, url, form, request.headers.get("x-twilio-signature")
+            ):
+                return Response(status_code=403)
+        call_sid = request.query_params.get("c", "")
+        sid, status = form.get("MessageSid", ""), form.get("MessageStatus", "")
+        error = form.get("ErrorCode") or None
+        handler = live.get(call_sid)
+        if handler is not None and handler.tools is not None:
+            handler.tools.sms_status(sid, status, error)
+            case = store.case_for_call(call_sid)
+            if case is not None:
+                store.save(case)
+        else:
+            case = store.case_for_call(call_sid)
+            if case is not None and apply_sms_status(case.sms, sid, status, error):
+                store.save(case)
+        if error:
+            log.warning("text %s for call %s: %s error %s", sid, call_sid[-6:], status, error)
+        return Response(status_code=204)
 
 
 def add_photo_routes(
@@ -144,7 +183,12 @@ def create(
     store: Store | None = None,
     messenger: Messenger | None = None,
     sink: PhotoSink | None = None,
+    mailer: Mailer | None = None,
 ) -> FastAPI:
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO"),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
     settings = settings or RelaySettings()
     if client is None:
         import anthropic
@@ -174,8 +218,17 @@ def create(
             sink = S3PhotoSink(bucket)
         else:
             sink = MemoryPhotoSink()
+    if mailer is None:
+        mailer = ResendMailer.from_env()
+    log.info("repairs-team email: %s", "on" if mailer else "off")
     holidays = dl.BankHolidays.bundled()
     links = PhotoLinks()
+    extras = {
+        "postcode_lookup": postcodes.lookup,
+        "mailer": mailer,
+        "sms_status_url": lambda sid: settings.https_url(f"/sms/status?c={sid}"),
+        "staff_url": settings.https_url("/dashboard") if settings.public_base_url else None,
+    }
     calendar = Calendar(store.contractors, holidays)
     live: dict[str, AwaabCall] = {}
 
@@ -189,9 +242,11 @@ def create(
             photo_link=lambda sid: settings.https_url(f"/p/{links.issue(sid)}"),
             registry=live,
             calendar=calendar,
+            extras=extras,
         )
 
     app = create_app(factory, settings)
+    add_sms_status_route(app, settings=settings, store=store, live=live)
     add_photo_routes(
         app,
         settings=settings,

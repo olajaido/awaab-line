@@ -173,7 +173,7 @@ async def test_non_uk_caller_gets_no_text_but_case_keeps_it() -> None:
 
 async def test_text_failure_does_not_break_the_call() -> None:
     class Broken:
-        async def send(self, to: str, body: str) -> str:
+        async def send(self, to: str, body: str, status_callback: str | None = None) -> str:
             raise RuntimeError("twilio down")
 
     t = tools(AMINA, sid="CAx")

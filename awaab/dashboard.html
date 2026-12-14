@@ -38,7 +38,7 @@
 </main>
 <script>
 "use strict";
-let selected = null, calls = [];
+let selected = null, calls = [], staffMode = false;
 const el = (tag, attrs = {}, ...kids) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) k === "class" ? n.className = v : n.setAttribute(k, v);
@@ -74,7 +74,18 @@ function renderDetail() {
     el("li", {}, el("b", {}, t.tool), t.ms != null ? ` ${t.ms} ms` : "",
       t.error ? el("div", { class: "err" }, JSON.stringify(t.error)) : el("div", {}, JSON.stringify(t.result).slice(0, 400)))));
   const talk = (c.transcript || []).map(l => el("p", { class: "line" }, el("span", { class: "who" }, l.who), l.text));
-  const texts = (c.texts || []).map(t => el("p", { class: "line" }, el("span", { class: "who" }, `${t.kind} · ${t.status}`), t.body));
+  const texts = (c.texts || []).map(t => el("p", { class: "line" }, el("span", { class: "who" },
+    `${t.kind} · ${t.delivery || t.status}${t.error_code ? " (Twilio error " + t.error_code + ")" : ""}`), t.body));
+  const a = c.address_given;
+  const pc = a ? ({ true: "real postcode", false: "postcode not found" }[a.valid] || "postcode unchecked") : "";
+  const addr = a ? [a.house, a.street, a.postcode].filter(Boolean).join(", ") : "";
+  const who = c.caller_name || c.tenant;
+  const staffCard = el("div", { class: "card" }, el("h2", {}, staffMode ? "Staff view" : "Caller"),
+    el("div", {}, who ? `${who} (matched to tenancy)` : "Unidentified caller"),
+    a ? el("div", {}, (addr ? `Gave: ${addr}. ` : "") + `${pc}${a.district ? ", " + a.district : ""}`) : "",
+    c.human_review ? el("div", { class: "err" }, "Needs human review") : "",
+    c.handoff ? el("div", {}, `Repairs team email: ${c.handoff.status}`) : "",
+    staffMode && c.summary ? el("p", { class: "line" }, el("span", { class: "who" }, "summary"), c.summary) : "");
   d.replaceChildren(
     el("p", {}, el("span", { class: `badge ${c.severity || ""}` }, words(c.severity) || "triage"), " ",
       c.tenant ? `${c.tenant} · ` : "", c.reference || "case not opened yet", c.live ? el("span", { class: "live" }, "  ● live") : ""),
@@ -84,6 +95,7 @@ function renderDetail() {
         c.awaab_applies === false ? el("div", {}, "Outside Awaab's Law") : ""),
       el("div", { class: "card" }, el("h2", {}, "Repair visit"), el("div", {}, appt),
         el("h2", { style: "margin-top:12px" }, "Why this priority"), ...(c.reasons || []).map(r => el("div", {}, r))),
+      staffCard,
       el("div", { class: "card" }, el("h2", {}, "Tool calls (code decides; the model chooses)"), trace),
       el("div", { class: "card" }, el("h2", {}, "Call"), ...talk, el("h2", { style: "margin-top:12px" }, "Text messages"), ...texts)));
 }
@@ -91,7 +103,7 @@ function render() { renderList(); renderDetail(); }
 async function poll() {
   try {
     const r = await fetch("/dashboard/api", { cache: "no-store" });
-    if (r.ok) { const j = await r.json(); calls = j.calls; document.getElementById("landlord").textContent = j.landlord; render(); }
+    if (r.ok) { const j = await r.json(); calls = j.calls; staffMode = !!j.staff; document.getElementById("landlord").textContent = j.landlord; render(); }
   } catch (e) { /* keep the last view */ }
 }
 poll(); setInterval(poll, 2000);
