@@ -42,8 +42,28 @@ variable "alarm_email" {
   type        = string
 }
 
+variable "sms_enabled" {
+  description = "Send real texts. Needs the owner-created SSM parameters twilio-account-sid and twilio-sms-from."
+  type        = bool
+  default     = false
+}
+
+variable "demo_aliases_enabled" {
+  description = "Map the owner's phone to a synthetic tenancy (owner-created SSM parameter demo-caller-aliases)."
+  type        = bool
+  default     = false
+}
+
+data "aws_partition" "current" {}
+data "aws_region" "current" {}
+data "aws_caller_identity" "current" {}
+
 locals {
-  name = "awaab-line-demo"
+  name        = "awaab-line-demo"
+  cases_table = "${local.name}-cases"
+  # Built from known values (not the resource attribute) so the task policy is known at plan.
+  cases_table_arn = "arn:${data.aws_partition.current.partition}:dynamodb:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:table/${local.cases_table}"
+  photo_bucket    = "${local.name}-photos-${data.aws_caller_identity.current.account_id}"
 }
 
 module "network" {
@@ -62,6 +82,147 @@ resource "aws_sns_topic_subscription" "email" {
   endpoint  = var.alarm_email
 }
 
+# ---- case store and photos ---------------------------------------------------------------
+
+resource "aws_dynamodb_table" "cases" {
+  #checkov:skip=CKV_AWS_119:AWS-owned key is enough for synthetic demo tenancies; use a CMK for real tenant data
+  name         = local.cases_table
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "call_sid"
+
+  attribute {
+    name = "call_sid"
+    type = "S"
+  }
+  attribute {
+    name = "kind"
+    type = "S"
+  }
+  attribute {
+    name = "aware_at"
+    type = "S"
+  }
+
+  # Dashboard: newest cases first, without scanning the table.
+  global_secondary_index {
+    name            = "recent"
+    hash_key        = "kind"
+    range_key       = "aware_at"
+    projection_type = "ALL"
+  }
+
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  server_side_encryption {
+    enabled = true
+  }
+
+  deletion_protection_enabled = true
+}
+
+resource "aws_s3_bucket" "photos" {
+  #checkov:skip=CKV_AWS_144:Cross-region replication is not worth it for 30-day demo photos
+  #checkov:skip=CKV_AWS_145:SSE-S3 is enough for synthetic demo photos; use a CMK for real tenant data
+  #checkov:skip=CKV_AWS_18:Access logging off for the demo; CloudTrail data events can be enabled if needed
+  #checkov:skip=CKV2_AWS_62:No event notifications needed
+  bucket = local.photo_bucket
+}
+
+resource "aws_s3_bucket_public_access_block" "photos" {
+  bucket                  = aws_s3_bucket.photos.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_ownership_controls" "photos" {
+  bucket = aws_s3_bucket.photos.id
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "photos" {
+  bucket = aws_s3_bucket.photos.id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_versioning" "photos" {
+  bucket = aws_s3_bucket.photos.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "photos" {
+  bucket = aws_s3_bucket.photos.id
+  rule {
+    id     = "expire-demo-photos"
+    status = "Enabled"
+    filter {}
+    expiration {
+      days = 30
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
+    }
+  }
+}
+
+data "aws_iam_policy_document" "photos_tls_only" {
+  statement {
+    sid     = "DenyInsecureTransport"
+    effect  = "Deny"
+    actions = ["s3:*"]
+    resources = [
+      aws_s3_bucket.photos.arn,
+      "${aws_s3_bucket.photos.arn}/*",
+    ]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "photos" {
+  bucket = aws_s3_bucket.photos.id
+  policy = data.aws_iam_policy_document.photos_tls_only.json
+}
+
+data "aws_iam_policy_document" "task" {
+  statement {
+    sid       = "Cases"
+    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"]
+    resources = [local.cases_table_arn, "${local.cases_table_arn}/index/recent"]
+  }
+  statement {
+    sid       = "PhotosWriteOnly"
+    actions   = ["s3:PutObject"]
+    resources = ["arn:${data.aws_partition.current.partition}:s3:::${local.photo_bucket}/photos/*"]
+  }
+}
+
 # Secrets are created outside Terraform so their values never enter state:
 #   aws ssm put-parameter --type SecureString --name /awaab-line-demo/twilio-auth-token ...
 data "aws_ssm_parameter" "twilio_auth_token" {
@@ -74,6 +235,24 @@ data "aws_ssm_parameter" "anthropic_api_key" {
   with_decryption = false
 }
 
+# Optional owner-created parameters. The aliases hold the owner's real phone number, so they live
+# in SSM, never in the repo or tfvars.
+locals {
+  optional_params = merge(
+    var.sms_enabled ? {
+      TWILIO_ACCOUNT_SID = "twilio-account-sid"
+      TWILIO_SMS_FROM    = "twilio-sms-from"
+    } : {},
+    var.demo_aliases_enabled ? { DEMO_CALLER_ALIASES = "demo-caller-aliases" } : {},
+  )
+}
+
+data "aws_ssm_parameter" "optional" {
+  for_each        = local.optional_params
+  name            = "/${local.name}/${each.value}"
+  with_decryption = false
+}
+
 module "service" {
   source             = "../../modules/fargate-wss-service"
   name               = local.name
@@ -82,17 +261,41 @@ module "service" {
   image_tag          = var.image_tag
   edge_mode          = "cloudfront_default"
   alarm_topic_arn    = aws_sns_topic.alarms.arn
+  cpu                = 512 # photo assessment runs alongside live turns
+  memory             = 1024
+
+  attach_task_policy    = true
+  task_role_policy_json = data.aws_iam_policy_document.task.json
+
   environment = {
-    LOG_LEVEL = "INFO"
+    LOG_LEVEL    = "INFO"
+    CASES_TABLE  = local.cases_table
+    PHOTO_BUCKET = local.photo_bucket
   }
-  secrets = {
-    TWILIO_AUTH_TOKEN = data.aws_ssm_parameter.twilio_auth_token.arn
-    ANTHROPIC_API_KEY = data.aws_ssm_parameter.anthropic_api_key.arn
-  }
+  secrets = merge(
+    {
+      TWILIO_AUTH_TOKEN = data.aws_ssm_parameter.twilio_auth_token.arn
+      ANTHROPIC_API_KEY = data.aws_ssm_parameter.anthropic_api_key.arn
+    },
+    { for k, d in data.aws_ssm_parameter.optional : k => d.arn },
+  )
 }
 
 output "public_base_url" {
-  value = module.service.public_base_url
+  description = "Point the Twilio number's voice webhook at <this>/twiml (POST)."
+  value       = module.service.public_base_url
+}
+
+output "dashboard_url" {
+  value = "${module.service.public_base_url}/dashboard"
+}
+
+output "cluster_name" {
+  value = module.service.cluster_name
+}
+
+output "service_name" {
+  value = module.service.service_name
 }
 
 output "ecr_repository_url" {

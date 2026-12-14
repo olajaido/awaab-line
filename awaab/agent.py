@@ -7,12 +7,15 @@ something the instant the call connects. History is append-only via ClaudeConver
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from collections.abc import Callable
 from typing import Any
 
 from awaab import deadlines as dl
+from awaab.photos import PhotoAssessment
+from awaab.slots import Calendar
 from awaab.sms import Messenger
 from awaab.store import Store
 from awaab.tools import TOOL_SPECS, CallTools
@@ -58,15 +61,19 @@ you know their first name, use it.
 2. Let them describe the problem. Call record_hazard_facts as soon as you know what kind of \
 problem it is, and again whenever you learn more. Only set facts the caller actually told you. \
 Set uncertain to true if the report is unclear or contradictory.
-3. Ask only the questions listed in ask_next, one at a time, in your own words. Never ask \
+3. For anything visible (mould, damp, leaks, damage, wiring), offer early to text a link so \
+they can send a photo while you talk, and call send_photo_link if they agree. Don't wait for \
+it; when it arrives you'll be told what it shows.
+4. Ask only the questions listed in ask_next, one at a time, in your own words. Never ask \
 anything else about the hazard. If the caller mentions a baby, pregnancy, an older person or a \
 health condition at home, call check_vulnerability.
-4. If a tool result has say_now, say that first, straight away.
-5. If the history shows a repeat problem, acknowledge it briefly and sincerely.
-6. When you have the facts, call compute_deadlines and create_case together. Give the deadline \
-using the say text exactly as written. Read the reference using say_reference. Say a text \
-message is on its way only if text_message is "sent".
-7. Ask if there's anything else. When they're done, say a short goodbye and call end_call.
+5. If a tool result has say_now, say that first, straight away.
+6. If the history shows a repeat problem, acknowledge it briefly and sincerely.
+7. When you have the facts, call compute_deadlines and create_case together. Give the deadline \
+using the say text exactly as written. Then call find_contractor_slots, offer the slots using \
+their say text, and call book_appointment with the one the caller picks. Read the reference \
+using say_reference. Say a text message is on its way only if text_message is "sent".
+8. Ask if there's anything else. When they're done, say a short goodbye and call end_call.
 
 Rules
 - Never state a date, time, deadline, legal duty or priority unless a tool gave it to you, and \
@@ -94,8 +101,14 @@ class AwaabCall(BaseHandler):
         holidays: dl.BankHolidays,
         now: Callable[[], Any] = dl.utc_now,
         model: str = MODEL,
+        photo_link: Callable[[str], str] | None = None,
+        registry: dict[str, AwaabCall] | None = None,
+        calendar: Calendar | None = None,
     ) -> None:
         super().__init__(call)
+        self.calendar = calendar
+        self.photo_link = photo_link
+        self.registry = registry if registry is not None else {}
         self.client, self.store, self.messenger = client, store, messenger
         self.holidays, self.now, self.model = holidays, now, model
         self.tools: CallTools | None = None
@@ -112,7 +125,10 @@ class AwaabCall(BaseHandler):
             holidays=self.holidays,
             now=self.now,
             aware_at=self.now(),
+            photo_link=self.photo_link,
+            calendar=self.calendar,
         )
+        self.registry[self.call.call_sid] = self
         self.conv = ClaudeConversation(
             self.client,
             system=system_prompt(self.store.landlord),
@@ -123,11 +139,35 @@ class AwaabCall(BaseHandler):
         log.info("call %s from %s", self.call.call_sid, mask_phone(caller))
         if setup.get("connectionType") != "reconnect":
             await self.call.say(opening_line(self.store.landlord))
+            self.tools.say("agent", opening_line(self.store.landlord))
 
     async def on_prompt(self, text: str) -> None:
         if self.conv is None or self.tools is None or self.call.ended:
             return
         self.conv.add_user(text)
+        self.tools.say("caller", text)
+        await self._respond()
+
+    def photo_arrived(self, assessment: PhotoAssessment) -> None:
+        """Called by the upload route; the photo turn queues behind any turn in progress."""
+        self.call.schedule_turn(self._photo_turn, assessment)
+
+    async def _photo_turn(self, assessment: PhotoAssessment) -> None:
+        if self.conv is None or self.tools is None or self.call.ended:
+            return
+        out = self.tools.apply_photo(assessment.as_dict(), assessment.severity)
+        self.conv.add_user("(The caller's photo has just arrived.)")
+        self.conv.append_system_note(
+            "Photo assessment from code and a vision model: "
+            + json.dumps(out)
+            + ". In one or two sentences, tell the caller what the photo shows, using the "
+            "evidence. If raised is true, say you're now treating it as more urgent and give "
+            "say_deadline exactly. If usable is false, say the photo wasn't clear and carry on."
+        )
+        await self._respond()
+
+    async def _respond(self) -> None:
+        assert self.conv is not None and self.tools is not None
 
         async def speak(token: str) -> None:
             await self.call.send_text(token, last=False)
@@ -139,6 +179,7 @@ class AwaabCall(BaseHandler):
             interrupted=self.call.interrupted,
         )
         await self.call.send_text("", last=True)
+        self.tools.say("agent", result.text + (" [interrupted]" if result.interrupted else ""))
         log.info(
             "turn tools=%s first_token_ms=%s total_ms=%.0f",
             result.tool_calls,
@@ -152,6 +193,10 @@ class AwaabCall(BaseHandler):
     async def on_interrupt(self, heard: str, duration_ms: int) -> None:
         if self.conv is not None:
             self.conv.note_interruption(heard)
+
+    async def on_close(self) -> None:
+        if self.registry.get(self.call.call_sid) is self:
+            del self.registry[self.call.call_sid]
 
     async def on_silence(self) -> None:
         if self.conv is not None and not self.call.ended:

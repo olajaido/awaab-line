@@ -53,17 +53,22 @@ class Case:
     aware_at: datetime
     deadlines: dict[str, str]
     sms: list[dict[str, Any]] = field(default_factory=list)
+    appointment: dict[str, str] | None = None
     trace: list[dict[str, Any]] = field(default_factory=list)
+    transcript: list[dict[str, str]] = field(default_factory=list)
 
 
 class Store(Protocol):
     landlord: str
+    contractors: list[dict[str, Any]]
 
     def tenancy_by_phone(self, phone: str) -> Tenancy | None: ...
     def tenancy_by_address(self, postcode: str, house: str) -> Tenancy | None: ...
     def history(self, property_id: str) -> list[PastCase]: ...
     def case_for_call(self, call_sid: str) -> Case | None: ...
     def put_case(self, case: Case) -> Case: ...
+    def recent_cases(self, limit: int) -> list[Case]: ...
+    def save(self, case: Case) -> None: ...
 
 
 def _norm_postcode(value: str) -> str:
@@ -132,6 +137,13 @@ class MemoryStore:
     def put_case(self, case: Case) -> Case:
         # Idempotent per call: a reconnect or a repeated tool call returns the first case.
         return self._cases.setdefault(case.call_sid, case)
+
+    def save(self, case: Case) -> None:
+        """Persist changes to an existing case. In memory the object already is the record."""
+        return None
+
+    def recent_cases(self, limit: int) -> list[Case]:
+        return sorted(self._cases.values(), key=lambda c: c.aware_at, reverse=True)[:limit]
 
     @property
     def cases(self) -> list[Case]:

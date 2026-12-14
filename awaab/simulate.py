@@ -25,6 +25,7 @@ from typing import Any
 
 from awaab import deadlines as dl
 from awaab.agent import LIVE_EFFORT, MAX_TOOL_ROUNDS, MODEL, opening_line, system_prompt
+from awaab.slots import Calendar
 from awaab.sms import RecordingMessenger
 from awaab.store import MemoryStore
 from awaab.tools import SEVERITY_WORDS, TOOL_SPECS, CallTools
@@ -152,6 +153,7 @@ async def run_scenario(
         holidays=dl.BankHolidays.bundled(),
         now=now,
         aware_at=now(),
+        calendar=Calendar(store.contractors, dl.BankHolidays.bundled()),
     )
     conv = ClaudeConversation(
         agent_client,

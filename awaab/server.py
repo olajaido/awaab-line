@@ -1,0 +1,203 @@
+"""Awaab Line web app: relay_core's Twilio routes plus the photo upload page.
+
+    uvicorn --factory awaab.server:create
+
+Environment: PUBLIC_BASE_URL, TWILIO_AUTH_TOKEN, ORIGIN_VERIFY_SECRET (relay_core);
+ANTHROPIC_API_KEY; TWILIO_ACCOUNT_SID and TWILIO_SMS_FROM for real texts (otherwise texts are
+only recorded); DEMO_CALLER_ALIASES="+447...=T-1001" to map a real phone to a demo tenancy.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+import os
+
+from fastapi import FastAPI, Request, UploadFile
+from fastapi.responses import HTMLResponse
+
+from awaab import deadlines as dl
+from awaab.agent import AwaabCall
+from awaab.dashboard import add_dashboard_routes
+from awaab.photos import (
+    MAX_BYTES,
+    MemoryPhotoSink,
+    PhotoLinks,
+    PhotoSink,
+    assess_photo,
+    sniff_image,
+)
+from awaab.slots import Calendar
+from awaab.sms import Messenger, RecordingMessenger, TwilioMessenger
+from awaab.store import MemoryStore, Store
+from relay_core import security
+from relay_core.call import RelayCall
+from relay_core.server import ORIGIN_HEADER, RelaySettings, create_app
+
+log = logging.getLogger("awaab.server")
+_background: set[asyncio.Task[None]] = set()
+
+
+def aliases_from_env(raw: str | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for pair in (raw or "").split(","):
+        if "=" in pair:
+            phone, tenancy = (x.strip() for x in pair.split("=", 1))
+            out[phone] = tenancy
+    return out
+
+
+def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
+    doc = f"""<!doctype html><html lang="en-GB"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)}</title>
+<style>body{{font:18px/1.5 system-ui,sans-serif;max-width:32rem;margin:2rem auto;padding:0 1rem}}
+button,input{{font-size:1.1rem}}button{{padding:.7rem 1.4rem;margin-top:1rem}}</style></head>
+<body><h1>{html.escape(title)}</h1>{body}</body></html>"""
+    return HTMLResponse(doc, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+def add_photo_routes(
+    app: FastAPI,
+    *,
+    settings: RelaySettings,
+    links: PhotoLinks,
+    sink: PhotoSink,
+    client: object,
+    live: dict[str, AwaabCall],
+    landlord: str,
+) -> None:
+    def origin_ok(request: Request) -> bool:
+        return security.origin_secret_ok(
+            settings.origin_verify_secret, request.headers.get(ORIGIN_HEADER)
+        )
+
+    @app.get("/p/{token}")
+    async def photo_form(token: str, request: Request) -> HTMLResponse:
+        if not origin_ok(request):
+            return _page("Not found", "", 404)
+        if links.peek(token) is None:
+            return _page(
+                "This link has expired", "<p>Please ask on the call for a new one.</p>", 410
+            )
+        return _page(
+            f"Send a photo to {landlord}",
+            """<p>Take or choose one photo of the problem. Stay on the line while it sends.</p>
+<form method="post" enctype="multipart/form-data">
+<label for="photo">Photo</label><br>
+<input id="photo" name="photo" type="file" accept="image/jpeg,image/png,image/webp" required>
+<br><button type="submit">Send photo</button></form>""",
+        )
+
+    @app.post("/p/{token}")
+    async def photo_upload(token: str, request: Request, photo: UploadFile) -> HTMLResponse:
+        if not origin_ok(request):
+            return _page("Not found", "", 404)
+        if links.peek(token) is None:
+            return _page(
+                "This link has expired", "<p>Please ask on the call for a new one.</p>", 410
+            )
+        data = await photo.read(MAX_BYTES + 1)
+        media_type = sniff_image(data)
+        if len(data) > MAX_BYTES or media_type is None:
+            return _page(
+                "That file didn't work",
+                "<p>Please send a JPEG, PNG or WebP photo under 10 MB.</p>",
+                400,
+            )
+        call_sid = links.redeem(token)
+        if call_sid is None:  # used or expired between peek and redeem
+            return _page("This link has expired", "", 410)
+        await sink.save(call_sid, data, media_type)
+        handler = live.get(call_sid)
+        if handler is not None:
+            task = asyncio.create_task(_assess_and_tell(client, handler, data, media_type))
+            _background.add(task)
+            task.add_done_callback(_background.discard)
+        return _page("Thanks, we've got it", "<p>You can go back to your call now.</p>")
+
+
+async def _assess_and_tell(
+    client: object, handler: AwaabCall, data: bytes, media_type: str
+) -> None:
+    tools = handler.tools
+    if tools is None:
+        return
+    report = tools.facts.description if tools.facts else ""
+    household = [k for k, v in tools.occupants.model_dump().items() if v]
+    try:
+        assessment = await assess_photo(
+            client, data, media_type, report=report, household=household
+        )
+    except Exception:
+        log.exception("photo assessment failed for %s", handler.call.call_sid)
+        return
+    handler.photo_arrived(assessment)
+
+
+def create(
+    *,
+    settings: RelaySettings | None = None,
+    client: object | None = None,
+    store: Store | None = None,
+    messenger: Messenger | None = None,
+    sink: PhotoSink | None = None,
+) -> FastAPI:
+    settings = settings or RelaySettings()
+    if client is None:
+        import anthropic
+
+        client = anthropic.AsyncAnthropic()
+    aliases = aliases_from_env(os.environ.get("DEMO_CALLER_ALIASES"))
+    if store is None:
+        table = os.environ.get("CASES_TABLE")
+        if table:
+            from awaab.aws import DynamoStore
+
+            store = DynamoStore.from_env(table, aliases)
+        else:
+            store = MemoryStore.synthetic(aliases)
+    if messenger is None:
+        messenger = TwilioMessenger.from_env()
+        if messenger is None:
+            log.warning("TWILIO_ACCOUNT_SID or TWILIO_SMS_FROM missing: texts are recorded only")
+            messenger = RecordingMessenger()
+    if sink is None:
+        bucket = os.environ.get("PHOTO_BUCKET")
+        if bucket:
+            from awaab.aws import S3PhotoSink
+
+            sink = S3PhotoSink(bucket)
+        else:
+            sink = MemoryPhotoSink()
+    holidays = dl.BankHolidays.bundled()
+    links = PhotoLinks()
+    calendar = Calendar(store.contractors, holidays)
+    live: dict[str, AwaabCall] = {}
+
+    def factory(call: RelayCall) -> AwaabCall:
+        return AwaabCall(
+            call,
+            client=client,
+            store=store,
+            messenger=messenger,
+            holidays=holidays,
+            photo_link=lambda sid: settings.https_url(f"/p/{links.issue(sid)}"),
+            registry=live,
+            calendar=calendar,
+        )
+
+    app = create_app(factory, settings)
+    add_photo_routes(
+        app,
+        settings=settings,
+        links=links,
+        sink=sink,
+        client=client,
+        live=live,
+        landlord=store.landlord,
+    )
+    add_dashboard_routes(app, settings=settings, store=store, live=live)
+    app.state.awaab_live = live
+    return app

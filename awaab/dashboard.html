@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Awaab Line: live calls</title>
+<style>
+  :root { --ink:#1d1d1f; --quiet:#5f6368; --line:#d9d9de; --bg:#f7f7f8; --em:#b3261e; --sig:#a15c00; --ok:#1e6b3a; }
+  * { box-sizing:border-box }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg) }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); background:#fff; display:flex; gap:12px; align-items:baseline }
+  header h1 { font-size:18px; margin:0 } header span { color:var(--quiet) }
+  main { display:grid; grid-template-columns:280px 1fr; min-height:calc(100vh - 52px) }
+  nav { border-right:1px solid var(--line); background:#fff; overflow:auto }
+  nav button { display:block; width:100%; text-align:left; border:0; border-bottom:1px solid var(--line); background:none; padding:12px 16px; font:inherit; cursor:pointer }
+  nav button[aria-current=true] { background:#eef1f6 }
+  section { padding:18px 22px; overflow:auto }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; color:#fff; background:var(--quiet) }
+  .emergency,.external_emergency { background:var(--em) } .significant { background:var(--sig) } .routine { background:var(--ok) }
+  .live { color:var(--em); font-weight:600 }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:16px }
+  .card { background:#fff; border:1px solid var(--line); border-radius:8px; padding:14px 16px }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--quiet); margin:0 0 8px }
+  .clock { font-size:28px; font-weight:700 }
+  ol.trace { list-style:none; padding:0; margin:0; font:13px/1.4 ui-monospace,Menlo,monospace }
+  ol.trace li { padding:6px 0; border-bottom:1px dashed var(--line) }
+  ol.trace b { color:#0b57d0 } .err { color:var(--em) }
+  .line { margin:4px 0 } .line .who { color:var(--quiet); font-size:12px; margin-right:6px }
+  .empty { color:var(--quiet); padding:40px }
+  @media (max-width:800px) { main { grid-template-columns:1fr } .grid { grid-template-columns:1fr } }
+</style>
+</head>
+<body>
+<header><h1>Awaab Line</h1><span id="landlord"></span><span>Synthetic demo data. Updates every 2 seconds.</span></header>
+<main>
+  <nav id="calls" aria-label="Calls"></nav>
+  <section id="detail"><p class="empty">Waiting for a call&hellip;</p></section>
+</main>
+<script>
+"use strict";
+let selected = null, calls = [];
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === "class" ? n.className = v : n.setAttribute(k, v);
+  for (const k of kids) n.append(k instanceof Node ? k : document.createTextNode(String(k ?? "")));
+  return n;
+};
+const words = s => (s || "").replaceAll("_", " ");
+function countdown(iso) {
+  if (!iso) return "No Awaab's Law deadline";
+  const ms = new Date(iso) - Date.now();
+  if (ms <= 0) return "Deadline passed";
+  const h = Math.floor(ms / 3.6e6), m = Math.floor(ms % 3.6e6 / 6e4);
+  return h >= 48 ? `${Math.floor(h / 24)} days left` : `${h}h ${m}m left`;
+}
+function renderList() {
+  const nav = document.getElementById("calls");
+  nav.replaceChildren(...calls.map(c => {
+    const b = el("button", { "aria-current": String(c.call === selected) },
+      el("div", {}, c.live ? el("span", { class: "live" }, "LIVE ") : "", c.reference || "No case yet"),
+      el("div", {}, el("span", { class: `badge ${c.severity || ""}` }, words(c.severity) || "triage"), " ", words(c.category)));
+    b.onclick = () => { selected = c.call; render(); };
+    return b;
+  }));
+}
+function renderDetail() {
+  const c = calls.find(x => x.call === selected) || calls[0];
+  const d = document.getElementById("detail");
+  if (!c) { d.replaceChildren(el("p", { class: "empty" }, "Waiting for a call…")); return; }
+  selected = c.call;
+  const due = c.deadlines && (c.deadlines.make_safe_by || c.deadlines.investigate_by);
+  const appt = c.appointment ? `${new Date(c.appointment.start).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} (${c.appointment.contractor})` : "Not booked yet";
+  const trace = el("ol", { class: "trace" }, ...(c.trace || []).map(t =>
+    el("li", {}, el("b", {}, t.tool), t.ms != null ? ` ${t.ms} ms` : "",
+      t.error ? el("div", { class: "err" }, JSON.stringify(t.error)) : el("div", {}, JSON.stringify(t.result).slice(0, 400)))));
+  const talk = (c.transcript || []).map(l => el("p", { class: "line" }, el("span", { class: "who" }, l.who), l.text));
+  const texts = (c.texts || []).map(t => el("p", { class: "line" }, el("span", { class: "who" }, `${t.kind} · ${t.status}`), t.body));
+  d.replaceChildren(
+    el("p", {}, el("span", { class: `badge ${c.severity || ""}` }, words(c.severity) || "triage"), " ",
+      c.tenant ? `${c.tenant} · ` : "", c.reference || "case not opened yet", c.live ? el("span", { class: "live" }, "  ● live") : ""),
+    el("div", { class: "grid" },
+      el("div", { class: "card" }, el("h2", {}, "Legal deadline"), el("div", { class: "clock" }, countdown(due)),
+        el("div", {}, due ? new Date(due).toLocaleString("en-GB", { dateStyle: "full", timeStyle: "short", timeZone: "Europe/London" }) : ""),
+        c.awaab_applies === false ? el("div", {}, "Outside Awaab's Law") : ""),
+      el("div", { class: "card" }, el("h2", {}, "Repair visit"), el("div", {}, appt),
+        el("h2", { style: "margin-top:12px" }, "Why this priority"), ...(c.reasons || []).map(r => el("div", {}, r))),
+      el("div", { class: "card" }, el("h2", {}, "Tool calls (code decides; the model chooses)"), trace),
+      el("div", { class: "card" }, el("h2", {}, "Call"), ...talk, el("h2", { style: "margin-top:12px" }, "Text messages"), ...texts)));
+}
+function render() { renderList(); renderDetail(); }
+async function poll() {
+  try {
+    const r = await fetch("/dashboard/api", { cache: "no-store" });
+    if (r.ok) { const j = await r.json(); calls = j.calls; document.getElementById("landlord").textContent = j.landlord; render(); }
+  } catch (e) { /* keep the last view */ }
+}
+poll(); setInterval(poll, 2000);
+</script>
+</body>
+</html>
