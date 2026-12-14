@@ -100,8 +100,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "get_repair_history",
         "description": (
-            "Past and open repairs at the caller's home. Call after identify_caller. A repeat "
-            "problem in the last 12 months is flagged as a pattern; mention it to the caller."
+            "Past and open repairs at the caller's home. Call it together with identify_caller "
+            "at the start of the call. A repeat problem in the last 12 months is flagged as a "
+            "pattern; mention it to the caller."
         ),
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
@@ -151,6 +152,13 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "end_call",
+        "description": (
+            "Hang up after you have said goodbye, once the caller has nothing else to report."
+        ),
+        "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
 ]
 
 
@@ -173,6 +181,7 @@ class CallTools:
     severity_floor: Severity = Severity.ROUTINE
     asked: set[str] = field(default_factory=set)
     questions_asked: int = 0
+    ending: bool = False
     trace: list[dict[str, Any]] = field(default_factory=list)
 
     async def run(self, name: str, args: dict[str, Any]) -> Any:
@@ -229,7 +238,9 @@ class CallTools:
 
     async def _tool_get_repair_history(self) -> dict[str, Any]:
         if self.tenancy is None:
-            raise ToolError("Identify the caller first.")
+            self.tenancy = self.store.tenancy_by_phone(self.caller)
+        if self.tenancy is None:
+            return {"cases": [], "repeat_in_last_12_months": [], "note": "Caller not identified."}
         today = dl.london_date(self.now())
         past = self.store.history(self.tenancy.property_id)
         recent: dict[Category, int] = {}
@@ -383,6 +394,10 @@ class CallTools:
             record["status"] = "not_sent_non_uk"  # shown on the dashboard instead
         case.sms.append(record)
         return self._case_reply(case)
+
+    async def _tool_end_call(self) -> dict[str, Any]:
+        self.ending = True
+        return {"ending": True}
 
     def _case_reply(self, case: Case) -> dict[str, Any]:
         status = case.sms[0]["status"] if case.sms else "none"
