@@ -14,7 +14,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=9.1,<10", "pytest-cov>=6", "httpx>=0.28", "twilio>=9", "ruff>=0.14", "mypy>=1.18"]
+aws = ["boto3>=1.40,<2"]
+dev = ["boto3>=1.40,<2", "pytest>=9.1,<10", "pytest-cov>=6", "httpx>=0.28", "twilio>=9", "ruff>=0.14", "mypy>=1.18"]
 
 [tool.ruff]
 line-length = 100
@@ -26,6 +27,10 @@ ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106", "S314", "SIM117"]
+
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore", "botocore.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
