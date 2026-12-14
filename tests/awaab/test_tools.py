@@ -64,9 +64,16 @@ async def test_alias_maps_demo_phone_to_tenancy() -> None:
     assert who["first_name"] == "Amina"
 
 
-async def test_history_needs_identity() -> None:
-    with pytest.raises(ToolError):
-        await tools("+447700900999").run("get_repair_history", {})
+async def test_history_works_in_parallel_with_identify() -> None:
+    assert (await tools(AMINA).run("get_repair_history", {}))["repeat_in_last_12_months"]
+    unknown = await tools("+447700900999").run("get_repair_history", {})
+    assert unknown["cases"] == [] and unknown["note"]
+
+
+async def test_end_call_sets_flag() -> None:
+    t = tools()
+    await t.run("end_call", {})
+    assert t.ending
 
 
 async def test_household_on_record_raises_damp_to_emergency_without_asking() -> None:
