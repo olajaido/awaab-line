@@ -4,6 +4,7 @@ same methods comes with the deploy. All demo data is synthetic (awaab/data/synth
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from importlib import resources
@@ -75,6 +76,18 @@ def _norm_postcode(value: str) -> str:
     return "".join(value.split()).upper()
 
 
+def normalise_phone(raw: str) -> str:
+    """E.164-ish form for matching: drop spaces and punctuation; 00 -> +; UK 0... -> +44...."""
+    s = re.sub(r"[^\d+]", "", raw.strip())
+    if s.startswith("00"):
+        s = "+" + s[2:]
+    elif s.startswith("0"):
+        s = "+44" + s[1:]
+    elif s and not s.startswith("+"):
+        s = "+" + s
+    return s
+
+
 class MemoryStore:
     def __init__(self, data: dict[str, Any], aliases: dict[str, str] | None = None) -> None:
         self.landlord: str = data["landlord"]
@@ -105,7 +118,7 @@ class MemoryStore:
         self.contractors: list[dict[str, Any]] = data["contractors"]
         # Extra caller numbers mapped to a synthetic tenancy, for example the owner's own mobile
         # during the demo (DEMO_CALLER_ALIASES). Never committed.
-        self._aliases = aliases or {}
+        self._aliases = {normalise_phone(k): v.strip() for k, v in (aliases or {}).items()}
         self._cases: dict[str, Case] = {}
 
     @classmethod
@@ -114,9 +127,10 @@ class MemoryStore:
         return cls(json.loads(raw), aliases)
 
     def tenancy_by_phone(self, phone: str) -> Tenancy | None:
+        phone = normalise_phone(phone)
         wanted = self._aliases.get(phone)
         for t in self._tenancies:
-            if t.phone == phone or t.id == wanted:
+            if normalise_phone(t.phone) == phone or t.id == wanted:
                 return t
         return None
 

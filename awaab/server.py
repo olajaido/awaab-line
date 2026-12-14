@@ -13,6 +13,7 @@ import asyncio
 import html
 import logging
 import os
+import re
 
 from fastapi import FastAPI, Request, UploadFile
 from fastapi.responses import HTMLResponse
@@ -41,7 +42,7 @@ _background: set[asyncio.Task[None]] = set()
 
 def aliases_from_env(raw: str | None) -> dict[str, str]:
     out: dict[str, str] = {}
-    for pair in (raw or "").split(","):
+    for pair in re.split(r"[,;\n]", raw or ""):
         if "=" in pair:
             phone, tenancy = (x.strip() for x in pair.split("=", 1))
             out[phone] = tenancy
@@ -150,6 +151,8 @@ def create(
 
         client = anthropic.AsyncAnthropic()
     aliases = aliases_from_env(os.environ.get("DEMO_CALLER_ALIASES"))
+    # Count only: the numbers are the owner's and never logged.
+    log.info("demo caller aliases loaded: %d", len(aliases))
     if store is None:
         table = os.environ.get("CASES_TABLE")
         if table:

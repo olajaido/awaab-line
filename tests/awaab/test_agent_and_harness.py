@@ -117,7 +117,7 @@ async def test_handler_greets_runs_tools_and_hangs_up(monkeypatch: pytest.Monkey
     await h.on_prompt("Hello, it's about mould.")
     await asyncio.sleep(0.01)
     tokens = [m.get("token") for m in wire.sent if m["type"] == "text"]
-    assert "Let me check." in tokens and "Hi Amina. Goodbye." in tokens
+    assert "Let me check." in tokens and " Hi Amina. Goodbye." in tokens
     assert wire.sent[-1]["type"] == "end"
     req = client.requests[0]
     assert req["output_config"] == {"effort": "low"}

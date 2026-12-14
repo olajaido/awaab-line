@@ -115,7 +115,14 @@ class ClaudeConversation:
         tool_runner: ToolRunner | None = None,
         interrupted: asyncio.Event | None = None,
         model: str | None = None,
+        stop_after_tools: Callable[[], bool] | None = None,
     ) -> TurnResult:
+        """Stream one spoken turn, running tool rounds until the model stops.
+
+        `stop_after_tools` is checked after each tool round; when it returns True the turn ends
+        without another model call (for example after an end_call tool, so nothing is said after
+        the goodbye).
+        """
         start = time.perf_counter()
         first: float | None = None
         spoken: list[str] = []
@@ -132,6 +139,9 @@ class ClaudeConversation:
                         break
                     if first is None:
                         first = (time.perf_counter() - start) * 1000
+                    if not partial and _needs_space(spoken, chunk):
+                        # A new tool round continues the same utterance: keep a word gap.
+                        chunk = " " + chunk
                     partial.append(chunk)
                     await on_text(chunk)
                 final = None if cut else await stream.get_final_message()
@@ -167,6 +177,8 @@ class ClaudeConversation:
             results = await self._run_tools(tool_uses, tool_runner)
             tool_names.extend(b.name for b in tool_uses)
             self._append_user_content(results)
+            if stop_after_tools is not None and stop_after_tools():
+                break
             if interrupted is not None and interrupted.is_set():
                 return TurnResult(
                     "".join(spoken),
@@ -228,3 +240,11 @@ class ClaudeConversation:
 
 def _tool_error(tool_use_id: str, message: str) -> dict[str, Any]:
     return {"type": "tool_result", "tool_use_id": tool_use_id, "content": message, "is_error": True}
+
+
+def _needs_space(spoken: list[str], chunk: str) -> bool:
+    """True when text from an earlier round would run straight into this chunk."""
+    if not spoken or not chunk or chunk[0].isspace():
+        return False
+    prev = "".join(spoken)
+    return bool(prev) and not prev[-1].isspace()

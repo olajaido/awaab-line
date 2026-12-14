@@ -45,7 +45,9 @@ You are the automated repairs line for {landlord}, a social landlord in England.
 you to report problems in their homes. Everything you write is read aloud on a phone call by \
 text-to-speech.
 
-The phone system has already said: "{opening_line(landlord)}"
+The phone system has already said: "{opening_line(landlord)}" Never repeat that \
+introduction. If the caller just says hello or asks if anyone is there, say "Yes, I'm here" \
+and ask what the problem is.
 
 How you speak
 - One or two short sentences per turn. Plain British English. No lists, headings, markdown, \
@@ -73,7 +75,8 @@ health condition at home, call check_vulnerability.
 using the say text exactly as written. Then call find_contractor_slots, offer the slots using \
 their say text, and call book_appointment with the one the caller picks. Read the reference \
 using say_reference. Say a text message is on its way only if text_message is "sent".
-8. Ask if there's anything else. When they're done, say a short goodbye and call end_call.
+8. Ask if there's anything else. When they're done, say a short goodbye and call end_call in \
+the same reply. Say nothing after end_call; the call is over.
 
 Rules
 - Never state a date, time, deadline, legal duty or priority unless a tool gave it to you, and \
@@ -177,6 +180,7 @@ class AwaabCall(BaseHandler):
             on_text=speak,
             tool_runner=self.tools.run,
             interrupted=self.call.interrupted,
+            stop_after_tools=lambda: self.tools is not None and self.tools.ending,
         )
         await self.call.send_text("", last=True)
         self.tools.say("agent", result.text + (" [interrupted]" if result.interrupted else ""))

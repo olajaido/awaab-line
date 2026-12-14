@@ -15,6 +15,10 @@ from awaab.triage import Category, Severity
 
 PERIODS = (("morning", time(8), time(12)), ("afternoon", time(12), time(16)))
 EMERGENCY_WINDOW = timedelta(hours=4)
+# Emergency visits are offered between these London times only. The legal clock still runs
+# overnight; slots that end after the deadline are filtered out as before.
+EMERGENCY_DAY = (time(7), time(22))
+EMERGENCY_SLOTS = 5
 HORIZON_WORKING_DAYS = 15
 
 
@@ -73,12 +77,22 @@ class Calendar:
         ]
 
     def _emergency(self, cid: str, now: datetime) -> list[Slot]:
+        open_at, close_at = EMERGENCY_DAY
         start = now.astimezone(dl.LONDON).replace(minute=0, second=0, microsecond=0)
         start += timedelta(hours=2)
-        slots = []
-        for i in range(5):
-            s = start + i * EMERGENCY_WINDOW
-            slots.append(Slot(f"{cid}-E-{s:%Y%m%d%H}", cid, s, s + EMERGENCY_WINDOW, True))
+        slots: list[Slot] = []
+        while len(slots) < EMERGENCY_SLOTS:
+            day_open = datetime.combine(start.date(), open_at, tzinfo=dl.LONDON)
+            day_close = datetime.combine(start.date(), close_at, tzinfo=dl.LONDON)
+            if start < day_open:
+                start = day_open
+            if start + EMERGENCY_WINDOW > day_close:
+                start = day_open + timedelta(days=1)
+                continue
+            slots.append(
+                Slot(f"{cid}-E-{start:%Y%m%d%H}", cid, start, start + EMERGENCY_WINDOW, True)
+            )
+            start += EMERGENCY_WINDOW
         return slots
 
     def _routine(self, cid: str, now: datetime) -> list[Slot]:
