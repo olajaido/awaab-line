@@ -1,0 +1,138 @@
+"""Case and tenancy store. MemoryStore backs tests and the text harness; a DynamoDB store with the
+same methods comes with the deploy. All demo data is synthetic (awaab/data/synthetic.json)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from importlib import resources
+from typing import Any, Protocol
+
+from awaab.triage import Category, Occupants, Severity
+
+
+@dataclass(frozen=True)
+class Tenancy:
+    id: str
+    first_name: str
+    phone: str
+    address: str
+    postcode: str
+    property_id: str
+    tenure: str  # "social" | "private"
+    household: Occupants
+
+    @property
+    def social(self) -> bool:
+        return self.tenure == "social"
+
+
+@dataclass(frozen=True)
+class PastCase:
+    id: str
+    property_id: str
+    category: Category
+    opened: date
+    closed: date | None
+    outcome: str | None
+
+
+@dataclass
+class Case:
+    reference: str
+    call_sid: str
+    tenancy_id: str | None
+    property_id: str | None
+    category: Category
+    severity: Severity
+    awaab_applies: bool
+    human_review: bool
+    summary: str
+    reasons: list[str]
+    aware_at: datetime
+    deadlines: dict[str, str]
+    sms: list[dict[str, Any]] = field(default_factory=list)
+    trace: list[dict[str, Any]] = field(default_factory=list)
+
+
+class Store(Protocol):
+    landlord: str
+
+    def tenancy_by_phone(self, phone: str) -> Tenancy | None: ...
+    def tenancy_by_address(self, postcode: str, house: str) -> Tenancy | None: ...
+    def history(self, property_id: str) -> list[PastCase]: ...
+    def case_for_call(self, call_sid: str) -> Case | None: ...
+    def put_case(self, case: Case) -> Case: ...
+
+
+def _norm_postcode(value: str) -> str:
+    return "".join(value.split()).upper()
+
+
+class MemoryStore:
+    def __init__(self, data: dict[str, Any], aliases: dict[str, str] | None = None) -> None:
+        self.landlord: str = data["landlord"]
+        self._tenancies = [
+            Tenancy(
+                id=t["id"],
+                first_name=t["first_name"],
+                phone=t["phone"],
+                address=t["address"],
+                postcode=t["postcode"],
+                property_id=t["property_id"],
+                tenure=t["tenure"],
+                household=Occupants(**t["household"]),
+            )
+            for t in data["tenancies"]
+        ]
+        self._history = [
+            PastCase(
+                id=h["id"],
+                property_id=h["property_id"],
+                category=Category(h["category"]),
+                opened=date.fromisoformat(h["opened"]),
+                closed=date.fromisoformat(h["closed"]) if h["closed"] else None,
+                outcome=h["outcome"],
+            )
+            for h in data["history"]
+        ]
+        self.contractors: list[dict[str, Any]] = data["contractors"]
+        # Extra caller numbers mapped to a synthetic tenancy, for example the owner's own mobile
+        # during the demo (DEMO_CALLER_ALIASES). Never committed.
+        self._aliases = aliases or {}
+        self._cases: dict[str, Case] = {}
+
+    @classmethod
+    def synthetic(cls, aliases: dict[str, str] | None = None) -> MemoryStore:
+        raw = resources.files("awaab").joinpath("data/synthetic.json").read_text()
+        return cls(json.loads(raw), aliases)
+
+    def tenancy_by_phone(self, phone: str) -> Tenancy | None:
+        wanted = self._aliases.get(phone)
+        for t in self._tenancies:
+            if t.phone == phone or t.id == wanted:
+                return t
+        return None
+
+    def tenancy_by_address(self, postcode: str, house: str) -> Tenancy | None:
+        pc, house = _norm_postcode(postcode), house.strip().lower()
+        for t in self._tenancies:
+            first_line = t.address.split(",")[0].lower()
+            if _norm_postcode(t.postcode) == pc and house and house in first_line.split():
+                return t
+        return None
+
+    def history(self, property_id: str) -> list[PastCase]:
+        return [h for h in self._history if h.property_id == property_id]
+
+    def case_for_call(self, call_sid: str) -> Case | None:
+        return self._cases.get(call_sid)
+
+    def put_case(self, case: Case) -> Case:
+        # Idempotent per call: a reconnect or a repeated tool call returns the first case.
+        return self._cases.setdefault(case.call_sid, case)
+
+    @property
+    def cases(self) -> list[Case]:
+        return list(self._cases.values())

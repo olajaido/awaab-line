@@ -1,0 +1,58 @@
+{
+  "_note": "Synthetic demo data. Every person, address and number is invented. Phone numbers are in Ofcom's 07700 900xxx drama range.",
+  "landlord": "Northmere Homes",
+  "tenancies": [
+    {
+      "id": "T-1001",
+      "first_name": "Amina",
+      "phone": "+447700900101",
+      "address": "Flat 4, Larkspur Court, Eastholme",
+      "postcode": "ZZ1 4LC",
+      "property_id": "P-2001",
+      "tenure": "social",
+      "household": {"under_5": true}
+    },
+    {
+      "id": "T-1002",
+      "first_name": "George",
+      "phone": "+447700900102",
+      "address": "22 Tanner Row, Eastholme",
+      "postcode": "ZZ1 2TR",
+      "property_id": "P-2002",
+      "tenure": "social",
+      "household": {"over_65": true, "respiratory_condition": true}
+    },
+    {
+      "id": "T-1003",
+      "first_name": "Priya",
+      "phone": "+447700900103",
+      "address": "9 Mill Lane, Westbrook",
+      "postcode": "ZZ2 9ML",
+      "property_id": "P-2003",
+      "tenure": "social",
+      "household": {}
+    },
+    {
+      "id": "T-1004",
+      "first_name": "Daniel",
+      "phone": "+447700900104",
+      "address": "31 Copper Street, Westbrook",
+      "postcode": "ZZ2 3CS",
+      "property_id": "P-2004",
+      "tenure": "private",
+      "household": {}
+    }
+  ],
+  "history": [
+    {"id": "AWB-310457", "property_id": "P-2001", "category": "damp_mould", "opened": "2026-08-14", "closed": "2026-09-02", "outcome": "Mould wash and anti-mould paint, bedroom 2"},
+    {"id": "AWB-318820", "property_id": "P-2001", "category": "damp_mould", "opened": "2026-10-27", "closed": "2026-11-06", "outcome": "Extractor fan replaced, bathroom"},
+    {"id": "AWB-301122", "property_id": "P-2002", "category": "excess_cold_heat", "opened": "2026-02-03", "closed": "2026-02-05", "outcome": "Boiler pressure reset"},
+    {"id": "AWB-322901", "property_id": "P-2003", "category": "routine_repair", "opened": "2026-11-19", "closed": null, "outcome": null}
+  ],
+  "contractors": [
+    {"id": "C-01", "name": "Damp and mould team", "trades": ["damp_mould"]},
+    {"id": "C-02", "name": "Electrical team", "trades": ["electrical", "fire"]},
+    {"id": "C-03", "name": "Heating team", "trades": ["excess_cold_heat"]},
+    {"id": "C-04", "name": "General repairs team", "trades": ["structural", "falls", "hygiene", "routine_repair"]}
+  ]
+}

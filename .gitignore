@@ -14,3 +14,5 @@ backend.hcl
 !*.tfvars.example
 crash.log
 dist/
+.coverage
+runs/
