@@ -187,6 +187,20 @@ TOOL_SPECS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "transfer_to_officer",
+        "description": (
+            "Put the caller through to the on-call housing officer. Only for emergencies, after "
+            "create_case, when the caller asks for a person or is distressed, or the hazard is "
+            "getting worse. Say the say text, then stop talking: the line transfers."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"reason": {"type": "string", "maxLength": 200}},
+            "required": ["reason"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "end_call",
         "description": (
             "Hang up after you have said goodbye, once the caller has nothing else to report."
@@ -227,6 +241,8 @@ class CallTools:
     address_given: dict[str, Any] | None = None
     sms_status_url: Callable[[str], str] | None = None  # call_sid -> Twilio StatusCallback URL
     mailer: Mailer | None = None  # repairs-team handoff email (Resend); None = off
+    transfer_enabled: bool = False  # an on-call number is configured
+    transfer: dict[str, Any] | None = None  # set when the call should go to the officer
     staff_url: str | None = None
 
     async def run(self, name: str, args: dict[str, Any]) -> Any:
@@ -592,6 +608,23 @@ class CallTools:
     def sms_status(self, sid: str, status: str, error: str | None) -> bool:
         """Apply a Twilio delivery callback to the matching text. True if one matched."""
         return apply_sms_status(self.texts, sid, status, error)
+
+    async def _tool_transfer_to_officer(self, reason: str) -> dict[str, Any]:
+        if not self.transfer_enabled:
+            raise ToolError("No on-call officer line is set up. Carry on and close the call.")
+        case = self.store.case_for_call(self.call_sid)
+        if case is None:
+            raise ToolError("Create the case first, so the officer has the reference.")
+        if case.severity < Severity.EMERGENCY:
+            raise ToolError("Transfers are for emergencies only. Carry on and close the call.")
+        self.transfer = {"reason": "transfer", "call_sid": self.call_sid, "why": reason[:200]}
+        self.ending = True
+        case.handoff_note = reason[:200]
+        self.store.save(case)
+        return {
+            "transferring": True,
+            "say": "I'm putting you through to our on-call officer now. Please stay on the line.",
+        }
 
     async def _tool_end_call(self) -> dict[str, Any]:
         self.ending = True

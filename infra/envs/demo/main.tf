@@ -66,6 +66,12 @@ variable "staff_view_enabled" {
   default     = false
 }
 
+variable "transfer_enabled" {
+  description = "Warm transfer of emergency callers to the on-call officer. Needs owner-created SSM parameter on-call-number (E.164)."
+  type        = bool
+  default     = false
+}
+
 data "aws_partition" "current" {}
 data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
@@ -262,6 +268,7 @@ locals {
       REPAIRS_EMAIL  = "repairs-email"
     } : {},
     var.staff_view_enabled ? { STAFF_TOKEN = "staff-token" } : {},
+    var.transfer_enabled ? { ON_CALL_NUMBER = "on-call-number" } : {},
   )
 }
 

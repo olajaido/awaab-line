@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import logging
 import os
 import re
+import xml.etree.ElementTree as ET  # builds TwiML only; nothing untrusted is parsed
 
 from fastapi import FastAPI, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response
@@ -33,7 +35,7 @@ from awaab.photos import (
 )
 from awaab.slots import Calendar
 from awaab.sms import Messenger, RecordingMessenger, TwilioMessenger
-from awaab.store import MemoryStore, Store
+from awaab.store import Case, MemoryStore, Store
 from awaab.tools import apply_sms_status
 from relay_core import security
 from relay_core.call import RelayCall
@@ -60,6 +62,78 @@ def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
 button,input{{font-size:1.1rem}}button{{padding:.7rem 1.4rem;margin-top:1rem}}</style></head>
 <body><h1>{html.escape(title)}</h1>{body}</body></html>"""
     return HTMLResponse(doc, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+TRANSFER_TIMEOUT_S = 20
+
+
+def _say(parent: ET.Element, text: str) -> None:
+    ET.SubElement(parent, "Say", {"voice": "Polly.Amy", "language": "en-GB"}).text = text
+
+
+def _xml_doc(root: ET.Element) -> str:
+    return '<?xml version="1.0" encoding="UTF-8"?>' + ET.tostring(root, encoding="unicode")
+
+
+def transfer_twiml(form: dict[str, str], *, on_call: str | None, whisper_url: str) -> str:
+    """What Twilio does when the relay session ends: hang up, or put the caller through."""
+    try:
+        data = json.loads(form.get("HandoffData") or "{}")
+    except ValueError:
+        data = {}
+    root = ET.Element("Response")
+    if data.get("reason") != "transfer" or not on_call:
+        ET.SubElement(root, "Hangup")
+        return _xml_doc(root)
+    call_sid = str(data.get("call_sid", ""))
+    dial = ET.SubElement(root, "Dial", {"timeout": str(TRANSFER_TIMEOUT_S)})
+    number = ET.SubElement(dial, "Number", {"url": f"{whisper_url}?c={call_sid}"})
+    number.text = on_call
+    # Reached only if the officer doesn't answer.
+    _say(
+        root,
+        "Sorry, the on-call officer couldn't take the call. Your case is logged as an "
+        "emergency and the team has your reference. If anyone is in danger, call 999.",
+    )
+    ET.SubElement(root, "Hangup")
+    return _xml_doc(root)
+
+
+def whisper_text(case: Case | None) -> str:
+    """Spoken to the officer before the caller is connected. Built in code from the case."""
+    if case is None:
+        return "Awaab Line transfer. The case record isn't available. Connecting you now."
+    from awaab.tools import SEVERITY_WORDS, spell_reference
+
+    who = case.caller_name or "an unidentified caller"
+    parts = [
+        f"Awaab Line transfer. {SEVERITY_WORDS[case.severity]} "
+        f"{case.category.value.replace('_', ' ')} case, reference "
+        f"{spell_reference(case.reference)}, from {who}.",
+    ]
+    if case.handoff_note:
+        parts.append(f"Reason: {case.handoff_note}.")
+    parts.append("The details are on the dashboard. Connecting you now.")
+    return " ".join(parts)
+
+
+def add_transfer_routes(app: FastAPI, *, settings: RelaySettings, store: Store) -> None:
+    @app.post("/whisper")
+    async def whisper(request: Request) -> Response:
+        if not security.origin_secret_ok(
+            settings.origin_verify_secret, request.headers.get(ORIGIN_HEADER)
+        ):
+            return Response(status_code=404)
+        form = {k: str(v) for k, v in (await request.form()).items()}
+        if settings.validate_signatures:
+            url = settings.https_url("/whisper") + "?" + request.url.query
+            if not security.validate_signature(
+                settings.twilio_auth_token, url, form, request.headers.get("x-twilio-signature")
+            ):
+                return Response(status_code=403)
+        root = ET.Element("Response")
+        _say(root, whisper_text(store.case_for_call(request.query_params.get("c", ""))))
+        return Response(_xml_doc(root), media_type="application/xml")
 
 
 def add_sms_status_route(
@@ -228,6 +302,7 @@ def create(
         "mailer": mailer,
         "sms_status_url": lambda sid: settings.https_url(f"/sms/status?c={sid}"),
         "staff_url": settings.https_url("/dashboard") if settings.public_base_url else None,
+        "transfer_enabled": bool(os.environ.get("ON_CALL_NUMBER")),
     }
     calendar = Calendar(store.contractors, holidays)
     live: dict[str, AwaabCall] = {}
@@ -245,7 +320,16 @@ def create(
             extras=extras,
         )
 
-    app = create_app(factory, settings)
+    on_call = os.environ.get("ON_CALL_NUMBER") or None
+    log.info("warm transfer: %s", "on" if on_call else "off")
+    whisper_url = settings.https_url("/whisper")
+
+    app = create_app(
+        factory,
+        settings,
+        handoff_handler=lambda form: transfer_twiml(form, on_call=on_call, whisper_url=whisper_url),
+    )
+    add_transfer_routes(app, settings=settings, store=store)
     add_sms_status_route(app, settings=settings, store=store, live=live)
     add_photo_routes(
         app,
