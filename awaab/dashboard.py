@@ -79,6 +79,7 @@ def _from_case(c: Case) -> dict[str, Any]:
         "caller_name": c.caller_name,
         "address_given": c.address_given,
         "handoff": c.handoff,
+        "transferred": c.handoff_note is not None,
         "texts": _scrub(c.sms),
         "trace": _scrub(c.trace),
         "transcript": c.transcript,

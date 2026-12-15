@@ -77,7 +77,9 @@ health condition at home, call check_vulnerability.
 using the say text exactly as written. Then call find_contractor_slots, offer the slots using \
 their say text, and call book_appointment with the one the caller picks. Read the reference \
 using say_reference. Say a text message is on its way only if text_message is "sent".
-8. Ask if there's anything else. When they're done, say a short goodbye and call end_call in \
+8. In an emergency, if the caller asks for a person, is distressed or says things are getting \
+worse, call transfer_to_officer after create_case and say its say text; then say nothing more.
+9. Ask if there's anything else. When they're done, say a short goodbye and call end_call in \
 the same reply. Say nothing after end_call; the call is over.
 
 Rules
@@ -230,4 +232,5 @@ class AwaabCall(BaseHandler):
     async def _end_after(self, delay: float) -> None:
         await asyncio.sleep(delay)
         if not self.call.ended:
-            await self.call.end({"reason": "completed"})
+            data = self.tools.transfer if self.tools is not None else None
+            await self.call.end(data or {"reason": "completed"})
