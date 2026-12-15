@@ -73,9 +73,10 @@ function renderDetail() {
   const trace = el("ol", { class: "trace" }, ...(c.trace || []).map(t =>
     el("li", {}, el("b", {}, t.tool), t.ms != null ? ` ${t.ms} ms` : "",
       t.error ? el("div", { class: "err" }, JSON.stringify(t.error)) : el("div", {}, JSON.stringify(t.result).slice(0, 400)))));
-  const talk = (c.transcript || []).map(l => el("p", { class: "line" }, el("span", { class: "who" }, l.who), l.text));
+  const talk = c.transcript ? c.transcript.map(l => el("p", { class: "line" }, el("span", { class: "who" }, l.who), l.text))
+    : [el("p", { class: "empty" }, "Transcript is staff only.")];
   const texts = (c.texts || []).map(t => el("p", { class: "line" }, el("span", { class: "who" },
-    `${t.kind} · ${t.delivery || t.status}${t.error_code ? " (Twilio error " + t.error_code + ")" : ""}`), t.body));
+    `${t.kind} · ${t.delivery || t.status}${t.error_code ? " (Twilio error " + t.error_code + ")" : ""}`), t.body || ""));
   const a = c.address_given;
   const pc = a ? ({ true: "real postcode", false: "postcode not found" }[a.valid] || "postcode unchecked") : "";
   const addr = a ? [a.house, a.street, a.postcode].filter(Boolean).join(", ") : "";

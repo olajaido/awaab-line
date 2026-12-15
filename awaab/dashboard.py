@@ -88,9 +88,34 @@ def _from_case(c: Case) -> dict[str, Any]:
 STAFF_COOKIE = "awaab_staff"
 
 
+_STAFF_ONLY = {"summary", "transcript", "texts"}
+# Tool inputs that carry what the caller said, by tool. Results stay: they come from code.
+_PRIVATE_ARGS = {"identify_caller": {"postcode", "house", "street"}, "create_case": {"summary"}}
+
+
+def _public_trace(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for entry in trace:
+        hidden = _PRIVATE_ARGS.get(str(entry.get("tool")), set())
+        args = entry.get("args")
+        if hidden and isinstance(args, dict):
+            entry = {
+                **entry,
+                "args": {k: ("(staff only)" if k in hidden else v) for k, v in args.items()},
+            }
+        out.append(entry)
+    return out
+
+
 def _public(call: dict[str, Any]) -> dict[str, Any]:
-    """The open dashboard: no free-text summary and only the area of an address a caller gave."""
-    out = {k: v for k, v in call.items() if k != "summary"}
+    """The open dashboard: tool calls, deadline and booking stay; what the caller said, the
+    texts sent to them, the summary and any address they gave are staff only."""
+    out = {k: v for k, v in call.items() if k not in _STAFF_ONLY}
+    out["trace"] = _public_trace(call.get("trace") or [])
+    out["texts"] = [
+        {"kind": t.get("kind"), "status": t.get("status"), "delivery": t.get("delivery")}
+        for t in call.get("texts") or []
+    ]
     a = call.get("address_given")
     if a:
         out["address_given"] = {"district": a.get("district"), "valid": a.get("valid")}

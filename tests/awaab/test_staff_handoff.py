@@ -160,7 +160,11 @@ async def test_staff_cookie_unlocks_summary(monkeypatch: pytest.MonkeyPatch) -> 
     assert c.get("/staff?key=wrong", headers=h).status_code == 404
     pub = c.get("/dashboard/api", headers=h).json()
     assert pub["staff"] is False
-    assert "summary" not in pub["calls"][0]
+    call = pub["calls"][0]
+    assert "summary" not in call and "transcript" not in call
+    assert all("body" not in t for t in call["texts"]) and call["texts"]
+    ident = next(e for e in call["trace"] if e["tool"] == "identify_caller")
+    assert ident["args"]["postcode"] == "(staff only)" and "M11" not in str(call["trace"])
     assert pub["calls"][0]["address_given"] == {"district": "Manchester", "valid": True}
     r = c.get("/staff?key=letmein", headers=h, follow_redirects=False)
     assert r.status_code == 303 and "awaab_staff" in r.headers["set-cookie"]
@@ -168,3 +172,4 @@ async def test_staff_cookie_unlocks_summary(monkeypatch: pytest.MonkeyPatch) -> 
     staff = c.get("/dashboard/api", headers=h).json()
     assert staff["staff"] is True and staff["calls"][0]["summary"] == "Private summary."
     assert staff["calls"][0]["address_given"]["house"] == "23"
+    assert "transcript" in staff["calls"][0] and staff["calls"][0]["texts"][0]["body"]
