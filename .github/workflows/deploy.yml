@@ -16,9 +16,13 @@ permissions:
   contents: read
   id-token: write # OIDC to AWS; no stored keys
 
+# Main deploys queue in one group and are never cancelled halfway. PR plans get a group of their
+# own: GitHub keeps only one pending run per group, so a PR plan sharing "deploy-demo" silently
+# cancelled a main deploy that was waiting for approval. Plans only read state and wait for the
+# state lock (-lock-timeout), so running beside an apply is safe; a newer push cancels an old plan.
 concurrency:
-  group: deploy-demo
-  cancel-in-progress: false # never cancel an apply halfway
+  group: ${{ github.event_name == 'pull_request' && format('plan-pr-{0}', github.event.pull_request.number) || 'deploy-demo' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   AWS_REGION: us-east-1
