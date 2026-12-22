@@ -16,6 +16,9 @@ import logging
 import os
 import re
 import xml.etree.ElementTree as ET  # builds TwiML only; nothing untrusted is parsed
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, Request, UploadFile
 from fastapi.responses import HTMLResponse, Response
@@ -24,6 +27,7 @@ from awaab import deadlines as dl
 from awaab import postcodes
 from awaab.agent import AwaabCall
 from awaab.dashboard import add_dashboard_routes
+from awaab.followup import DemoClock, Dialer, FollowUps, TwilioDialer
 from awaab.mail import Mailer, ResendMailer
 from awaab.photos import (
     MAX_BYTES,
@@ -37,7 +41,7 @@ from awaab.slots import Calendar
 from awaab.sms import Messenger, RecordingMessenger, TwilioMessenger
 from awaab.store import Case, MemoryStore, Store
 from awaab.tools import apply_sms_status
-from relay_core import security
+from relay_core import security, twiml
 from relay_core.call import RelayCall
 from relay_core.server import ORIGIN_HEADER, RelaySettings, create_app
 
@@ -172,6 +176,42 @@ def add_sms_status_route(
         return Response(status_code=204)
 
 
+def add_follow_up_routes(app: FastAPI, *, settings: RelaySettings, followups: FollowUps) -> None:
+    """Twilio's StatusCallback for outbound follow-up calls (answered or not)."""
+
+    @app.post("/followup/status")
+    async def follow_up_status(request: Request) -> Response:
+        if not security.origin_secret_ok(
+            settings.origin_verify_secret, request.headers.get(ORIGIN_HEADER)
+        ):
+            return Response(status_code=404)
+        form = {k: str(v) for k, v in (await request.form()).items()}
+        if settings.validate_signatures:
+            url = settings.https_url("/followup/status") + "?" + request.url.query
+            if not security.validate_signature(
+                settings.twilio_auth_token, url, form, request.headers.get("x-twilio-signature")
+            ):
+                return Response(status_code=403)
+        await followups.call_finished(request.query_params.get("c", ""), form.get("CallStatus", ""))
+        return Response(status_code=204)
+
+
+def _run_alongside(app: FastAPI, followups: FollowUps) -> None:
+    """Run the follow-up scheduler for the life of the app."""
+    inner = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(a: Any) -> AsyncIterator[Any]:
+        followups.start()
+        try:
+            async with inner(a) as state:
+                yield state
+        finally:
+            await followups.stop()
+
+    app.router.lifespan_context = lifespan
+
+
 def add_photo_routes(
     app: FastAPI,
     *,
@@ -258,6 +298,8 @@ def create(
     messenger: Messenger | None = None,
     sink: PhotoSink | None = None,
     mailer: Mailer | None = None,
+    dialer: Dialer | None = None,
+    clock: DemoClock | None = None,
 ) -> FastAPI:
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
@@ -306,6 +348,25 @@ def create(
     }
     calendar = Calendar(store.contractors, holidays)
     live: dict[str, AwaabCall] = {}
+    clock = clock or DemoClock()
+    if dialer is None and os.environ.get("FOLLOWUP_ENABLED", "").lower() == "true":
+        dialer = TwilioDialer.from_env(dict(os.environ))
+        if dialer is None:
+            log.warning("FOLLOWUP_ENABLED but TWILIO_ACCOUNT_SID or TWILIO_VOICE_FROM missing")
+    followups = None
+    if dialer is not None:
+        followups = FollowUps(
+            store=store,
+            dialer=dialer,
+            messenger=messenger,
+            calendar=calendar,
+            clock=clock,
+            relay=twiml.RelayOptions(url=settings.wss_url(), **settings.relay_options),
+            handoff_url=settings.https_url(settings.handoff_path),
+            status_url=lambda sid: settings.https_url(f"/followup/status?c={sid}"),
+            sms_status_url=lambda sid: settings.https_url(f"/sms/status?c={sid}"),
+        )
+    log.info("follow-up calls: %s", "on" if followups else "off")
 
     def factory(call: RelayCall) -> AwaabCall:
         return AwaabCall(
@@ -318,6 +379,7 @@ def create(
             registry=live,
             calendar=calendar,
             extras=extras,
+            follow_up_now=clock.now,
         )
 
     on_call = os.environ.get("ON_CALL_NUMBER") or None
@@ -340,6 +402,12 @@ def create(
         live=live,
         landlord=store.landlord,
     )
-    add_dashboard_routes(app, settings=settings, store=store, live=live)
+    add_dashboard_routes(
+        app, settings=settings, store=store, live=live, followups=followups, clock=clock
+    )
+    if followups is not None:
+        add_follow_up_routes(app, settings=settings, followups=followups)
+        _run_alongside(app, followups)
     app.state.awaab_live = live
+    app.state.awaab_followups = followups
     return app

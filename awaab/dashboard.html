@@ -31,14 +31,14 @@
 </style>
 </head>
 <body>
-<header><h1>Awaab Line</h1><span id="landlord"></span><span>Synthetic demo data. Updates every 2 seconds.</span></header>
+<header><h1>Awaab Line</h1><span id="landlord"></span><span>Synthetic demo data. Updates every 2 seconds.</span><span id="democlock" class="live"></span></header>
 <main>
   <nav id="calls" aria-label="Calls"></nav>
   <section id="detail"><p class="empty">Waiting for a call&hellip;</p></section>
 </main>
 <script>
 "use strict";
-let selected = null, calls = [], staffMode = false;
+let selected = null, calls = [], staffMode = false, followUps = false, skewMs = 0;
 const el = (tag, attrs = {}, ...kids) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) k === "class" ? n.className = v : n.setAttribute(k, v);
@@ -48,7 +48,7 @@ const el = (tag, attrs = {}, ...kids) => {
 const words = s => (s || "").replaceAll("_", " ");
 function countdown(iso) {
   if (!iso) return "No Awaab's Law deadline";
-  const ms = new Date(iso) - Date.now();
+  const ms = new Date(iso) - (Date.now() + skewMs);
   if (ms <= 0) return "Deadline passed";
   const h = Math.floor(ms / 3.6e6), m = Math.floor(ms % 3.6e6 / 6e4);
   return h >= 48 ? `${Math.floor(h / 24)} days left` : `${h}h ${m}m left`;
@@ -69,7 +69,7 @@ function renderDetail() {
   if (!c) { d.replaceChildren(el("p", { class: "empty" }, "Waiting for a call…")); return; }
   selected = c.call;
   const due = c.deadlines && (c.deadlines.make_safe_by || c.deadlines.investigate_by);
-  const appt = c.appointment ? `${new Date(c.appointment.start).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} (${c.appointment.contractor})` : "Not booked yet";
+  const appt = c.appointment ? `${c.appointment.status === "missed" ? "MISSED: " : ""}${new Date(c.appointment.start).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} (${c.appointment.contractor})` : "Not booked yet";
   const trace = el("ol", { class: "trace" }, ...(c.trace || []).map(t =>
     el("li", {}, el("b", {}, t.tool), t.ms != null ? ` ${t.ms} ms` : "",
       t.error ? el("div", { class: "err" }, JSON.stringify(t.error)) : el("div", {}, JSON.stringify(t.result).slice(0, 400)))));
@@ -88,6 +88,16 @@ function renderDetail() {
     c.transferred ? el("div", { class: "err" }, "Put through to the on-call officer") : "",
     c.handoff ? el("div", {}, `Repairs team email: ${c.handoff.status}`) : "",
     staffMode && c.summary ? el("p", { class: "line" }, el("span", { class: "who" }, "summary"), c.summary) : "");
+  const fu = c.follow_up;
+  const when = iso => new Date(iso).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Europe/London" });
+  const fuCard = el("div", { class: "card" }, el("h2", {}, "Follow-up call"),
+    !fu ? el("div", {}, "None needed") : el("div", {},
+      el("div", {}, `${words(fu.status)}${fu.outcome ? " · " + words(fu.outcome) : ""}`),
+      el("div", {}, fu.due_at ? `Due ${when(fu.due_at)}: ${fu.why || ""}` : ""),
+      fu.reason ? el("div", {}, fu.reason) : "",
+      fu.call_status ? el("div", {}, `Call: ${fu.call_status}`) : "",
+      ...((staffMode && fu.transcript) || []).map(l => el("p", { class: "line" }, el("span", { class: "who" }, l.who), l.text)),
+      staffMode && followUps && fu.status === "scheduled" && c.reference ? fastForward(c.reference) : ""));
   d.replaceChildren(
     el("p", {}, el("span", { class: `badge ${c.severity || ""}` }, words(c.severity) || "triage"), " ",
       c.tenant ? `${c.tenant} · ` : "", c.reference || "case not opened yet", c.live ? el("span", { class: "live" }, "  ● live") : ""),
@@ -98,14 +108,26 @@ function renderDetail() {
       el("div", { class: "card" }, el("h2", {}, "Repair visit"), el("div", {}, appt),
         el("h2", { style: "margin-top:12px" }, "Why this priority"), ...(c.reasons || []).map(r => el("div", {}, r))),
       staffCard,
+      fuCard,
       el("div", { class: "card" }, el("h2", {}, "Tool calls (code decides; the model chooses)"), trace),
       el("div", { class: "card" }, el("h2", {}, "Call"), ...talk, el("h2", { style: "margin-top:12px" }, "Text messages"), ...texts)));
+}
+function fastForward(reference) {
+  const b = el("button", { type: "button" }, "Demo: jump to the follow-up and ring now");
+  b.onclick = async () => {
+    b.disabled = true;
+    const r = await fetch("/staff/demo/fast-forward", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reference }) });
+    b.textContent = r.ok ? "Calling the tenant…" : "Couldn't start the follow-up";
+  };
+  return b;
 }
 function render() { renderList(); renderDetail(); }
 async function poll() {
   try {
     const r = await fetch("/dashboard/api", { cache: "no-store" });
-    if (r.ok) { const j = await r.json(); calls = j.calls; staffMode = !!j.staff; document.getElementById("landlord").textContent = j.landlord; render(); }
+    if (r.ok) { const j = await r.json(); calls = j.calls; staffMode = !!j.staff; followUps = !!j.follow_ups;
+      skewMs = j.demo_clock ? new Date(j.demo_clock.now) - Date.now() : 0;
+      document.getElementById("democlock").textContent = j.demo_clock ? `Demo clock: ${j.demo_clock.ahead_hours} hours ahead` : ""; document.getElementById("landlord").textContent = j.landlord; render(); }
   } catch (e) { /* keep the last view */ }
 }
 poll(); setInterval(poll, 2000);

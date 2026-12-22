@@ -25,6 +25,7 @@ from relay_core.server import ORIGIN_HEADER, RelaySettings
 
 if TYPE_CHECKING:
     from awaab.agent import AwaabCall
+    from awaab.followup import DemoClock, FollowUps
 
 MAX_CALLS = 10
 _PAGE = Path(__file__).with_name("dashboard.html")
@@ -80,6 +81,7 @@ def _from_case(c: Case) -> dict[str, Any]:
         "address_given": c.address_given,
         "handoff": c.handoff,
         "transferred": c.handoff_note is not None,
+        "follow_up": c.follow_up,
         "texts": _scrub(c.sms),
         "trace": _scrub(c.trace),
         "transcript": c.transcript,
@@ -117,6 +119,9 @@ def _public(call: dict[str, Any]) -> dict[str, Any]:
         {"kind": t.get("kind"), "status": t.get("status"), "delivery": t.get("delivery")}
         for t in call.get("texts") or []
     ]
+    fu = call.get("follow_up")
+    if fu:
+        out["follow_up"] = {k: v for k, v in fu.items() if k not in {"transcript", "note"}}
     a = call.get("address_given")
     if a:
         out["address_given"] = {"district": a.get("district"), "valid": a.get("valid")}
@@ -147,7 +152,13 @@ def _snapshot(store: Store, live: dict[str, AwaabCall]) -> list[dict[str, Any]]:
 
 
 def add_dashboard_routes(
-    app: FastAPI, *, settings: RelaySettings, store: Store, live: dict[str, AwaabCall]
+    app: FastAPI,
+    *,
+    settings: RelaySettings,
+    store: Store,
+    live: dict[str, AwaabCall],
+    followups: FollowUps | None = None,
+    clock: DemoClock | None = None,
 ) -> None:
     def origin_ok(request: Request) -> bool:
         return security.origin_secret_ok(
@@ -190,7 +201,36 @@ def add_dashboard_routes(
             {
                 "landlord": store.landlord,
                 "staff": staff,
+                "follow_ups": followups is not None,
+                "demo_clock": clock.describe() if clock is not None else None,
                 "calls": snapshot(store, live, staff=staff),
             },
             headers={"Cache-Control": "no-store"},
         )
+
+    @app.post("/staff/demo/fast-forward")
+    async def fast_forward(request: Request) -> JSONResponse:
+        """Demo only: jump the follow-up clock to a case's check time, mark its visit missed,
+        and ring the tenant now. Staff cookie (SameSite=Strict) required."""
+        if not origin_ok(request) or not is_staff(request):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if followups is None:
+            return JSONResponse({"error": "follow-up calls are off"}, status_code=409)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        reference = str(body.get("reference", ""))[:20] if isinstance(body, dict) else ""
+        case = followups.fast_forward(reference)
+        if case is None:
+            return JSONResponse({"error": "no follow-up waiting for that case"}, status_code=404)
+        started = await followups.tick()
+        return JSONResponse({"reference": case.reference, "calls_started": started})
+
+    @app.post("/staff/demo/reset")
+    async def reset_clock(request: Request) -> JSONResponse:
+        if not origin_ok(request) or not is_staff(request):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if clock is not None:
+            clock.reset()
+        return JSONResponse({"reset": True})

@@ -72,6 +72,12 @@ variable "transfer_enabled" {
   default     = false
 }
 
+variable "followup_enabled" {
+  description = "Outbound follow-up calls before a deadline slips, with a text fallback. Needs owner-created SSM parameters twilio-account-sid and twilio-voice-from (the Twilio voice number, E.164)."
+  type        = bool
+  default     = false
+}
+
 data "aws_partition" "current" {}
 data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
@@ -120,12 +126,29 @@ resource "aws_dynamodb_table" "cases" {
     name = "aware_at"
     type = "S"
   }
+  attribute {
+    name = "fu"
+    type = "S"
+  }
+  attribute {
+    name = "fu_due"
+    type = "S"
+  }
 
   # Dashboard: newest cases first, without scanning the table.
   global_secondary_index {
     name            = "recent"
     hash_key        = "kind"
     range_key       = "aware_at"
+    projection_type = "ALL"
+  }
+
+  # Follow-up queue: sparse (only cases with a call still waiting carry fu/fu_due), so the
+  # scheduler queries due items every 30s without scanning the table.
+  global_secondary_index {
+    name            = "followups"
+    hash_key        = "fu"
+    range_key       = "fu_due"
     projection_type = "ALL"
   }
 
@@ -235,6 +258,11 @@ data "aws_iam_policy_document" "task" {
     resources = [local.cases_table_arn, "${local.cases_table_arn}/index/recent"]
   }
   statement {
+    sid       = "FollowUpQueue"
+    actions   = ["dynamodb:Query", "dynamodb:UpdateItem"]
+    resources = [local.cases_table_arn, "${local.cases_table_arn}/index/followups"]
+  }
+  statement {
     sid       = "PhotosWriteOnly"
     actions   = ["s3:PutObject"]
     resources = ["arn:${data.aws_partition.current.partition}:s3:::${local.photo_bucket}/photos/*"]
@@ -269,6 +297,10 @@ locals {
     } : {},
     var.staff_view_enabled ? { STAFF_TOKEN = "staff-token" } : {},
     var.transfer_enabled ? { ON_CALL_NUMBER = "on-call-number" } : {},
+    var.followup_enabled ? {
+      TWILIO_ACCOUNT_SID = "twilio-account-sid"
+      TWILIO_VOICE_FROM  = "twilio-voice-from"
+    } : {},
   )
 }
 
@@ -293,9 +325,10 @@ module "service" {
   task_role_policy_json = data.aws_iam_policy_document.task.json
 
   environment = {
-    LOG_LEVEL    = "INFO"
-    CASES_TABLE  = local.cases_table
-    PHOTO_BUCKET = local.photo_bucket
+    LOG_LEVEL        = "INFO"
+    CASES_TABLE      = local.cases_table
+    PHOTO_BUCKET     = local.photo_bucket
+    FOLLOWUP_ENABLED = var.followup_enabled ? "true" : "false"
   }
   secrets = merge(
     {
@@ -304,6 +337,35 @@ module "service" {
     },
     { for k, d in data.aws_ssm_parameter.optional : k => d.arn },
   )
+}
+
+# ---- follow-up call alarms ---------------------------------------------------------------
+# Counted from fixed log phrases in awaab/followup.py, so no extra code or permissions.
+
+resource "aws_cloudwatch_log_metric_filter" "followup_failures" {
+  name           = "${local.name}-followup-failures"
+  log_group_name = module.service.log_group_name
+  pattern        = "?\"follow-up call failed\" ?\"follow-up scheduler tick failed\""
+  metric_transformation {
+    name          = "FollowUpFailures"
+    namespace     = "AwaabLine"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "followup_failures" {
+  alarm_name          = "${local.name}-followup-failures"
+  alarm_description   = "Follow-up calls are failing to start, or the scheduler loop is erroring."
+  namespace           = "AwaabLine"
+  metric_name         = "FollowUpFailures"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
 }
 
 output "public_base_url" {

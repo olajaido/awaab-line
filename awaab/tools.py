@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from awaab import deadlines as dl
+from awaab import followup
 from awaab.mail import Mailer, case_email
 from awaab.postcodes import PostcodeLookup, tidy
 from awaab.slots import Calendar, Slot
@@ -210,6 +211,39 @@ TOOL_SPECS: list[dict[str, Any]] = [
 ]
 
 
+_BY_NAME = {spec["name"]: spec for spec in TOOL_SPECS}
+
+FOLLOW_UP_TOOL_SPECS: list[dict[str, Any]] = [
+    _BY_NAME["find_contractor_slots"],
+    _BY_NAME["book_appointment"],
+    {
+        "name": "record_follow_up",
+        "description": (
+            "Record what the tenant told you on this follow-up call: whether the repair visit "
+            "happened, and whether they rebooked. Call it before you say goodbye."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "outcome": {
+                    "type": "string",
+                    "enum": ["visited", "rebooked", "declined", "wrong_person", "worse"],
+                    "description": (
+                        "visited: the contractor came; rebooked: a new slot is booked; declined: "
+                        "they don't want a new slot; wrong_person: not the tenant; worse: the "
+                        "problem has got worse."
+                    ),
+                },
+                "note": {"type": "string", "maxLength": 300},
+            },
+            "required": ["outcome"],
+            "additionalProperties": False,
+        },
+    },
+    _BY_NAME["end_call"],
+]
+
+
 # ---- per-call state and tool runner ----------------------------------------------------------
 
 
@@ -244,6 +278,27 @@ class CallTools:
     transfer_enabled: bool = False  # an on-call number is configured
     transfer: dict[str, Any] | None = None  # set when the call should go to the officer
     staff_url: str | None = None
+    follow_up_case: Case | None = None  # set on an outbound follow-up call
+
+    def resume(self, case: Case) -> None:
+        """Pick up an existing case on a follow-up call. The case keeps its own triage result:
+        nothing on this call can lower it."""
+        self.follow_up_case = case
+        self.aware_at = case.aware_at
+        self.severity_floor = case.severity
+        self.result = TriageResult(
+            category=case.category,
+            severity=case.severity,
+            awaab_applies=case.awaab_applies,
+            human_review=case.human_review,
+            reasons=case.reasons,
+            sources={},
+            questions=[],
+        )
+        self.texts = case.sms  # texts sent on this call show on the case
+        fu = case.follow_up if case.follow_up is not None else {}
+        self.transcript = fu.setdefault("transcript", [])
+        self.trace = case.trace
 
     async def run(self, name: str, args: dict[str, Any]) -> Any:
         handler = getattr(self, f"_tool_{name}", None)
@@ -468,6 +523,9 @@ class CallTools:
             address_given=None if self.tenancy else self.address_given,
         )
         case = self.store.put_case(case)
+        if case.follow_up is None:
+            reachable = self.store.callback_number(case.tenancy_id) is not None
+            case.follow_up = followup.plan(case, callable_number=reachable)
         if self.booked is not None:
             case.appointment = self._appointment_record(self.booked)
         body = confirmation(
@@ -567,6 +625,8 @@ class CallTools:
         case = self.store.case_for_call(self.call_sid)
         if case is not None:
             case.appointment = self._appointment_record(slot)
+            if self.follow_up_case is not None and case.follow_up is not None:
+                case.follow_up["outcome"] = "rebooked"
             await self._text(
                 appointment(
                     landlord=self.store.landlord,
@@ -625,6 +685,31 @@ class CallTools:
             "transferring": True,
             "say": "I'm putting you through to our on-call officer now. Please stay on the line.",
         }
+
+    async def _tool_record_follow_up(self, outcome: str, note: str = "") -> dict[str, Any]:
+        case = self.follow_up_case
+        if case is None or case.follow_up is None:
+            raise ToolError("This isn't a follow-up call.")
+        allowed = {"visited", "rebooked", "declined", "wrong_person", "worse"}
+        if outcome not in allowed:
+            raise ToolError(f"outcome must be one of {sorted(allowed)}.")
+        if outcome == "rebooked" and case.follow_up.get("outcome") != "rebooked":
+            raise ToolError("Book the new slot with book_appointment first.")
+        case.follow_up["outcome"] = outcome
+        if note.strip():
+            case.follow_up["note"] = note.strip()[:300]
+        if outcome in {"declined", "wrong_person", "worse"}:
+            case.human_review = True  # a person picks it up; nothing here lowers priority
+        if outcome == "visited" and case.appointment:
+            case.appointment["status"] = "attended"
+        self.store.save(case)
+        out: dict[str, Any] = {"recorded": outcome}
+        if outcome == "worse":
+            out["say"] = (
+                "Thanks for telling me. I've flagged this for our team to call you today. If "
+                "anyone is in danger, call 999."
+            )
+        return out
 
     async def _tool_end_call(self) -> dict[str, Any]:
         self.ending = True

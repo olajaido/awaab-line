@@ -130,4 +130,10 @@ def test_dashboard_routes_need_origin_header() -> None:
     page = c.get("/dashboard", headers={"x-origin-verify": "sec"})
     assert page.status_code == 200 and "/dashboard/api" in page.text
     api: Any = c.get("/dashboard/api", headers={"x-origin-verify": "sec"}).json()
-    assert api == {"landlord": "Northmere Homes", "staff": False, "calls": []}
+    assert api == {
+        "landlord": "Northmere Homes",
+        "staff": False,
+        "follow_ups": False,
+        "demo_clock": None,
+        "calls": [],
+    }
