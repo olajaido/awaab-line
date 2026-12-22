@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import asdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from awaab.store import Case, MemoryStore
@@ -19,18 +19,26 @@ from awaab.triage import Category, Severity
 CASE_TTL = timedelta(days=30)
 MAX_TRACE = 200  # keeps an item well under DynamoDB's 400 KB limit
 RECENT_INDEX = "recent"
+FOLLOW_UP_INDEX = "followups"  # sparse: only cases with a follow-up still waiting are in it
+FOLLOW_UP_KEY = "due"
 
 
 def case_to_item(case: Case) -> dict[str, Any]:
     doc = asdict(case)
     doc["trace"] = doc["trace"][-MAX_TRACE:]
-    return {
+    item = {
         "call_sid": case.call_sid,
         "kind": "case",
         "aware_at": case.aware_at.isoformat(),
         "expires_at": int((case.aware_at + CASE_TTL).timestamp()),
         "doc": json.dumps(doc, default=str),
     }
+    fu = case.follow_up
+    if fu and fu.get("status") == "scheduled":
+        # UTC ISO strings sort in time order, so the index range key works as a due-time queue.
+        item["fu"] = FOLLOW_UP_KEY
+        item["fu_due"] = datetime.fromisoformat(fu["due_at"]).astimezone(UTC).isoformat()
+    return item
 
 
 def case_from_item(item: dict[str, Any]) -> Case:
@@ -99,6 +107,43 @@ class DynamoStore(MemoryStore):
             Limit=limit,
         )
         return [case_from_item(i) for i in resp.get("Items", [])]
+
+    def due_follow_ups(self, now: datetime) -> list[Case]:
+        """Query the sparse follow-up index for items due by `now`. No table scan."""
+        resp = self.table.query(
+            IndexName=FOLLOW_UP_INDEX,
+            KeyConditionExpression="fu = :k AND fu_due <= :now",
+            ExpressionAttributeValues={
+                ":k": FOLLOW_UP_KEY,
+                ":now": now.astimezone(UTC).isoformat(),
+            },
+            Limit=25,
+        )
+        out = []
+        for item in resp.get("Items", []):
+            case = self.case_for_call(item["call_sid"]) or case_from_item(item)
+            out.append(case)
+        return out
+
+    def claim_follow_up(self, case: Case) -> bool:
+        """Conditional write, so two tasks (for example during a rolling deploy) can't both
+        place the same call. Removing the key also drops the item from the sparse index."""
+        from botocore.exceptions import ClientError
+
+        if not super().claim_follow_up(case):
+            return False
+        try:
+            self.table.update_item(
+                Key={"call_sid": case.call_sid},
+                UpdateExpression="REMOVE fu, fu_due",
+                ConditionExpression="fu = :k",
+                ExpressionAttributeValues={":k": FOLLOW_UP_KEY},
+            )
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+            return False
+        return True
 
 
 class S3PhotoSink:

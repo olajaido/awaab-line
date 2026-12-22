@@ -16,9 +16,13 @@ permissions:
   contents: read
   id-token: write # OIDC to AWS; no stored keys
 
+# Main deploys queue in one group and are never cancelled halfway. PR plans get a group of their
+# own: GitHub keeps only one pending run per group, so a PR plan sharing "deploy-demo" silently
+# cancelled a main deploy that was waiting for approval. Plans only read state and wait for the
+# state lock (-lock-timeout), so running beside an apply is safe; a newer push cancels an old plan.
 concurrency:
-  group: deploy-demo
-  cancel-in-progress: false # never cancel an apply halfway
+  group: ${{ github.event_name == 'pull_request' && format('plan-pr-{0}', github.event.pull_request.number) || 'deploy-demo' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   AWS_REGION: us-east-1
@@ -64,6 +68,7 @@ jobs:
           TF_VAR_email_enabled: ${{ vars.EMAIL_ENABLED == 'true' }}
           TF_VAR_staff_view_enabled: ${{ vars.STAFF_VIEW_ENABLED == 'true' }}
           TF_VAR_transfer_enabled: ${{ vars.TRANSFER_ENABLED == 'true' }}
+          TF_VAR_followup_enabled: ${{ vars.FOLLOWUP_ENABLED == 'true' }}
         run: |
           terraform plan -lock-timeout=5m -no-color -out=tfplan | tee plan.txt
           { echo '### Terraform plan (demo)'; echo '```'; tail -c 60000 plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -100,6 +105,7 @@ jobs:
           TF_VAR_email_enabled: ${{ vars.EMAIL_ENABLED == 'true' }}
           TF_VAR_staff_view_enabled: ${{ vars.STAFF_VIEW_ENABLED == 'true' }}
           TF_VAR_transfer_enabled: ${{ vars.TRANSFER_ENABLED == 'true' }}
+          TF_VAR_followup_enabled: ${{ vars.FOLLOWUP_ENABLED == 'true' }}
         run: |
           terraform apply -lock-timeout=5m -auto-approve -target=module.service.aws_ecr_repository.app
           echo "ECR=$(terraform output -raw ecr_repository_url)" >> "$GITHUB_ENV"
@@ -127,6 +133,7 @@ jobs:
           TF_VAR_email_enabled: ${{ vars.EMAIL_ENABLED == 'true' }}
           TF_VAR_staff_view_enabled: ${{ vars.STAFF_VIEW_ENABLED == 'true' }}
           TF_VAR_transfer_enabled: ${{ vars.TRANSFER_ENABLED == 'true' }}
+          TF_VAR_followup_enabled: ${{ vars.FOLLOWUP_ENABLED == 'true' }}
         run: |
           terraform apply -lock-timeout=5m -auto-approve
           echo "URL=$(terraform output -raw public_base_url)" >> "$GITHUB_ENV"

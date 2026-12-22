@@ -61,6 +61,8 @@ class Case:
     address_given: dict[str, Any] | None = None  # what an unidentified caller told us
     handoff: dict[str, Any] | None = None  # email to the repairs team
     handoff_note: str | None = None  # why the caller was put through to the on-call officer
+    # Outbound follow-up call (awaab.followup): due_at, status, attempts, outcome, transcript.
+    follow_up: dict[str, Any] | None = None
 
 
 class Store(Protocol):
@@ -74,6 +76,9 @@ class Store(Protocol):
     def put_case(self, case: Case) -> Case: ...
     def recent_cases(self, limit: int) -> list[Case]: ...
     def save(self, case: Case) -> None: ...
+    def callback_number(self, tenancy_id: str | None) -> str | None: ...
+    def due_follow_ups(self, now: datetime) -> list[Case]: ...
+    def claim_follow_up(self, case: Case) -> bool: ...
 
 
 def _norm_postcode(value: str) -> str:
@@ -162,6 +167,32 @@ class MemoryStore:
 
     def recent_cases(self, limit: int) -> list[Case]:
         return sorted(self._cases.values(), key=lambda c: c.aware_at, reverse=True)[:limit]
+
+    def callback_number(self, tenancy_id: str | None) -> str | None:
+        """A number we may ring back for this tenancy: only a demo alias (the owner's own phone).
+        Synthetic tenancies use Ofcom drama numbers that can't be called."""
+        if tenancy_id is None:
+            return None
+        for phone, tid in self._aliases.items():
+            if tid == tenancy_id:
+                return phone
+        return None
+
+    def due_follow_ups(self, now: datetime) -> list[Case]:
+        return [
+            c
+            for c in self._cases.values()
+            if c.follow_up
+            and c.follow_up.get("status") == "scheduled"
+            and datetime.fromisoformat(c.follow_up["due_at"]) <= now
+        ]
+
+    def claim_follow_up(self, case: Case) -> bool:
+        """Take a due follow-up exactly once (DynamoStore does this with a conditional write)."""
+        if not case.follow_up or case.follow_up.get("status") != "scheduled":
+            return False
+        case.follow_up["status"] = "claimed"
+        return True
 
     @property
     def cases(self) -> list[Case]:

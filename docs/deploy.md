@@ -92,7 +92,11 @@ Optional, each switched on by a repo variable:
 | `email-from` | `Awaab Line <onboarding@resend.dev>` until you verify a domain | `EMAIL_ENABLED=true` |
 | `repairs-email` | Inbox for case emails. Without a verified domain Resend only delivers to your own Resend account email | `EMAIL_ENABLED=true` |
 | `on-call-number` (SecureString) | Officer's mobile in E.164 (`+447…`) for warm transfer. Twilio Voice geo permissions must allow UK mobiles | `TRANSFER_ENABLED=true` |
+| `twilio-voice-from` | The Twilio voice number follow-up calls come from, E.164 (needs `twilio-account-sid` too). Twilio Voice geo permissions must allow UK mobiles | `FOLLOWUP_ENABLED=true` |
 | `staff-token` (SecureString) | Long random string; open `/staff?key=<token>` once to unlock the staff view | `STAFF_VIEW_ENABLED=true` |
+
+Follow-up calls only ring numbers in `demo-caller-aliases`: synthetic tenancies use Ofcom drama
+numbers, so their follow-ups show as "not scheduled" on the dashboard.
 
 The aliases hold your real number, so they live only in SSM. Texts go to UK mobiles only;
 for everyone else the dashboard shows the message instead.
@@ -164,3 +168,21 @@ that is cosmetic on 6.75.0 and is left until the provider can be upgraded.
 Turn off deletion protection on the cases table (`deletion_protection_enabled = false`, apply),
 empty the photo bucket, then `terraform destroy` in `infra/envs/demo`. The state bucket has
 `prevent_destroy`; remove it last, by hand.
+
+## Follow-up calls and the demo clock
+
+With `FOLLOWUP_ENABLED=true`, every new case gets a follow-up time worked out in code: 10am on
+working day 9 for a significant hazard (the day before the 10-working-day investigation
+deadline), or 20 hours in for an emergency (4 hours before the make-safe deadline). The service
+checks every 30 seconds for follow-ups that are due (a query on the sparse `followups` index, no
+table scans), claims each with a conditional write, and asks Twilio to ring the tenant. The call
+comes back into the same agent with a narrow tool set: find a slot, book it, record the outcome,
+hang up. If nobody answers, code books the first free slot before the deadline and texts it.
+
+For the video, open the staff view, pick a case and press **Demo: jump to the follow-up and ring
+now**. That moves the demo clock to the case's follow-up time (inbound calls keep real time),
+marks its visit as missed and rings your phone straight away. The clock snaps back after 30
+minutes, or `POST /staff/demo/reset`.
+
+The service runs one task, so if it is down when a follow-up is due, the call goes out when it
+comes back. The `awaab-line-demo-followup-failures` alarm emails you if calls fail to start.

@@ -57,6 +57,22 @@ def appointment(*, landlord: str, reference: str, appointment_words: str) -> str
     )
 
 
+def follow_up_rebooked(*, landlord: str, reference: str, appointment_words: str) -> str:
+    """Sent when we couldn't reach the tenant on the follow-up call and code rebooked the visit."""
+    return (
+        f"{landlord}: we tried to call you about reference {reference}. We're sorry the repair "
+        f"visit didn't go ahead. We've rebooked it {appointment_words}. If that doesn't suit, "
+        "please call the repairs line and quote your reference."
+    )
+
+
+def follow_up_no_slot(*, landlord: str, reference: str) -> str:
+    return (
+        f"{landlord}: we tried to call you about reference {reference}. We're sorry the repair "
+        "visit didn't go ahead. Our team will call you today to rebook it."
+    )
+
+
 def photo_request(*, landlord: str, link: str) -> str:
     return (
         f"{landlord}: to send us a photo of the problem, open {link} "
