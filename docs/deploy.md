@@ -91,6 +91,7 @@ Optional, each switched on by a repo variable:
 | `resend-api-key` (SecureString) | Resend API key (`re_…`) | `EMAIL_ENABLED=true` |
 | `email-from` | `Awaab Line <onboarding@resend.dev>` until you verify a domain | `EMAIL_ENABLED=true` |
 | `repairs-email` | Inbox for case emails. Without a verified domain Resend only delivers to your own Resend account email | `EMAIL_ENABLED=true` |
+| `on-call-number` (SecureString) | Officer's mobile in E.164 (`+447…`) for warm transfer. Twilio Voice geo permissions must allow UK mobiles | `TRANSFER_ENABLED=true` |
 | `staff-token` (SecureString) | Long random string; open `/staff?key=<token>` once to unlock the staff view | `STAFF_VIEW_ENABLED=true` |
 
 The aliases hold your real number, so they live only in SSM. Texts go to UK mobiles only;

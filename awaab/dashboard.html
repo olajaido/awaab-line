@@ -85,6 +85,7 @@ function renderDetail() {
     el("div", {}, who ? `${who} (matched to tenancy)` : "Unidentified caller"),
     a ? el("div", {}, (addr ? `Gave: ${addr}. ` : "") + `${pc}${a.district ? ", " + a.district : ""}`) : "",
     c.human_review ? el("div", { class: "err" }, "Needs human review") : "",
+    c.transferred ? el("div", { class: "err" }, "Put through to the on-call officer") : "",
     c.handoff ? el("div", {}, `Repairs team email: ${c.handoff.status}`) : "",
     staffMode && c.summary ? el("p", { class: "line" }, el("span", { class: "who" }, "summary"), c.summary) : "");
   d.replaceChildren(

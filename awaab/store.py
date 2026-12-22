@@ -60,6 +60,7 @@ class Case:
     caller_name: str | None = None  # from the tenancy record, only when identified
     address_given: dict[str, Any] | None = None  # what an unidentified caller told us
     handoff: dict[str, Any] | None = None  # email to the repairs team
+    handoff_note: str | None = None  # why the caller was put through to the on-call officer
 
 
 class Store(Protocol):
